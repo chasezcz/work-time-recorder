@@ -152,6 +152,7 @@ final class PopoverViewController: NSViewController {
 
     private func buildActionRow(into stack: NSStackView) {
         let row = UI.horizontalStack(spacing: 8)
+        row.distribution = .fillEqually
         row.addArrangedSubview(clockInButton)
         row.addArrangedSubview(clockOutButton)
         row.addArrangedSubview(undoButton)

@@ -28,6 +28,13 @@ enum SelfCheck {
             &passes,
             &failures
         )
+        let actionRow = findStackView(containing: ActionButton.self, in: popoverView)
+        record(
+            actionRow?.distribution == .fillEqually,
+            "打卡操作行整行均分（上班 / 下班 / 撤销）",
+            &passes,
+            &failures
+        )
 
         // 2. 分析窗口（统计 / 节假日 / 导出）
         let analysisController = AnalysisWindowController(store: store)
@@ -221,6 +228,20 @@ enum SelfCheck {
         if let match = view as? T { return match }
         for subview in view.subviews {
             if let found = findFirst(of: type, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func findStackView<T: NSView>(containing type: T.Type, in view: NSView?) -> NSStackView? {
+        guard let view else { return nil }
+        if let stack = view as? NSStackView,
+           stack.arrangedSubviews.contains(where: { $0 is T }) {
+            return stack
+        }
+        for subview in view.subviews {
+            if let found = findStackView(containing: type, in: subview) {
+                return found
+            }
         }
         return nil
     }
