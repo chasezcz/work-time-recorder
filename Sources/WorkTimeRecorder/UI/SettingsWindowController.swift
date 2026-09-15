@@ -74,6 +74,7 @@ final class SettingsViewController: NSViewController {
     private lazy var lunchStartPicker: NSDatePicker = makeTimePicker(action: #selector(lunchStartChanged(_:)))
     private lazy var lunchEndPicker: NSDatePicker = makeTimePicker(action: #selector(lunchEndChanged(_:)))
     private lazy var notifySwitch: NSSwitch = makeSwitch(action: #selector(notifyToggled(_:)))
+    private lazy var celebrationSwitch: NSSwitch = makeSwitch(action: #selector(celebrationToggled(_:)))
     private let notificationStatusLabel = UI.label("读取中…", font: Fonts.system(11), color: .secondaryLabelColor)
 
     private lazy var countryField: NSTextField = {
@@ -235,9 +236,10 @@ final class SettingsViewController: NSViewController {
             title: "提醒",
             rows: [
                 row(title: "工时达标时发送系统通知", control: notifySwitch),
+                row(title: "下班时在所有屏幕中央播放烟花庆祝", control: celebrationSwitch),
                 statusRow
             ],
-            hint: "通知会出现在屏幕右上角。若显示“未打包运行”，请使用 scripts/build_app.sh 打包成 .app 后再运行。"
+            hint: "通知会出现在屏幕右上角。烟花庆祝会在每块屏幕的最上层铺满整屏约 7 秒，显示“下班快乐！今日工作 X 小时 X 分钟！”，不遮挡鼠标操作。若显示“未打包运行”，请使用 scripts/build_app.sh 打包成 .app 后再运行。"
         )
     }
 
@@ -370,6 +372,7 @@ final class SettingsViewController: NSViewController {
         lunchStartPicker.dateValue = timePickerDate(minutes: settings.lunchBreak.startMinutes)
         lunchEndPicker.dateValue = timePickerDate(minutes: settings.lunchBreak.endMinutes)
         notifySwitch.state = settings.notifyWhenTargetReached ? .on : .off
+        celebrationSwitch.state = settings.showClockOutCelebration ? .on : .off
 
         if countryField.currentEditor() == nil {
             countryField.stringValue = settings.holidayCountryCode
@@ -501,6 +504,11 @@ final class SettingsViewController: NSViewController {
     @objc private func notifyToggled(_ sender: NSSwitch) {
         let enabled = sender.state == .on
         store.updateSettings { $0.notifyWhenTargetReached = enabled }
+    }
+
+    @objc private func celebrationToggled(_ sender: NSSwitch) {
+        let enabled = sender.state == .on
+        store.updateSettings { $0.showClockOutCelebration = enabled }
     }
 
     @objc private func menuBarTimeToggled(_ sender: NSSwitch) {

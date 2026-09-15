@@ -25,11 +25,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         store.start()
         statusItemController = StatusItemController(store: store, actions: self)
 
-        if CommandLine.arguments.contains("--demo") {
+        let isDemoPreview = CommandLine.arguments.contains("--demo")
+        let isCelebratePreview = CommandLine.arguments.contains("--celebrate-demo")
+        if isDemoPreview || isCelebratePreview {
             DemoMode.apply(to: store)
+        }
+        if isDemoPreview {
             showAnalysis()
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 self?.statusItemController?.showPopoverForDemo()
+            }
+        }
+
+        if isCelebratePreview {
+            // 只预览庆祝动画，不打卡、不写盘；8 小时 32 分钟用于效果展示。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: 8 * 3600 + 32 * 60)
             }
         }
     }

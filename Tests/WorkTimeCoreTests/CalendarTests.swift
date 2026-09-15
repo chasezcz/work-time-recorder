@@ -96,6 +96,8 @@ import Testing
     @Test func durationFormatting() {
         #expect(DurationFormat.text(8 * 3600) == "8 小时")
         #expect(DurationFormat.text(8 * 3600 + 30 * 60) == "8 小时 30 分")
+        #expect(DurationFormat.longText(8 * 3600 + 30 * 60) == "8 小时 30 分钟")
+        #expect(DurationFormat.longText(45 * 60) == "45 分钟")
         #expect(DurationFormat.compact(4 * 3600 + 5 * 60) == "4h5m")
         #expect(DurationFormat.decimalHours(9.5 * 3600) == "9.5")
         #expect(DurationFormat.clock(8 * 3600 + 5 * 60) == "08:05")

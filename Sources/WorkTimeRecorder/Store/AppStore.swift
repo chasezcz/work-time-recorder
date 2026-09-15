@@ -234,6 +234,9 @@ final class AppStore: ObservableObject {
             setLastEvent(source == .manual ? "已打下班卡 \(Self.timeText(date))" : "已自动记录下班 \(Self.timeText(date))")
             persist()
             tick()
+            if state.settings.showClockOutCelebration {
+                ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: todayWorkedSeconds)
+            }
         } catch {
             setLastEvent("下班打卡失败：\(error.localizedDescription)")
         }
@@ -301,6 +304,9 @@ final class AppStore: ObservableObject {
                 body: "今天已工作 \(DurationFormat.text(todayWorkedSeconds))，锁屏时间已记为下班。回来加班可以在菜单里点“撤销下班”。",
                 identifier: "auto-clock-out-\(todayKey)"
             )
+            if state.settings.showClockOutCelebration {
+                ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: todayWorkedSeconds)
+            }
         } catch {
             NSLog("[WorkTimeRecorder] 自动下班失败：%@", String(describing: error))
         }

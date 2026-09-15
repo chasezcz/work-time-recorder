@@ -104,6 +104,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var automaticClockOutEnabled: Bool
     /// 工时达标时是否发系统通知。
     public var notifyWhenTargetReached: Bool
+    /// 下班打卡时是否在所有屏幕中央置顶播放烟花庆祝。
+    public var showClockOutCelebration: Bool
     /// 节假日 API 的国家/地区代码，例如 `CN`。
     public var holidayCountryCode: String
     /// 状态栏是否显示实时工时文字。
@@ -122,6 +124,7 @@ public struct Settings: Codable, Equatable, Sendable {
         autoClockInMinute: Int = 0,
         automaticClockOutEnabled: Bool = true,
         notifyWhenTargetReached: Bool = true,
+        showClockOutCelebration: Bool = true,
         holidayCountryCode: String = "CN",
         showTimeInMenuBar: Bool = true,
         showDockIcon: Bool = true,
@@ -134,6 +137,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.autoClockInMinute = autoClockInMinute
         self.automaticClockOutEnabled = automaticClockOutEnabled
         self.notifyWhenTargetReached = notifyWhenTargetReached
+        self.showClockOutCelebration = showClockOutCelebration
         self.holidayCountryCode = holidayCountryCode
         self.showTimeInMenuBar = showTimeInMenuBar
         self.showDockIcon = showDockIcon
@@ -165,6 +169,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case autoClockInMinute
         case automaticClockOutEnabled
         case notifyWhenTargetReached
+        case showClockOutCelebration
         case holidayCountryCode
         case showTimeInMenuBar
         case showDockIcon
@@ -181,6 +186,7 @@ public struct Settings: Codable, Equatable, Sendable {
         autoClockInMinute = (try? container.decode(Int.self, forKey: .autoClockInMinute)) ?? defaults.autoClockInMinute
         automaticClockOutEnabled = (try? container.decode(Bool.self, forKey: .automaticClockOutEnabled)) ?? defaults.automaticClockOutEnabled
         notifyWhenTargetReached = (try? container.decode(Bool.self, forKey: .notifyWhenTargetReached)) ?? defaults.notifyWhenTargetReached
+        showClockOutCelebration = (try? container.decode(Bool.self, forKey: .showClockOutCelebration)) ?? defaults.showClockOutCelebration
         holidayCountryCode = (try? container.decode(String.self, forKey: .holidayCountryCode)) ?? defaults.holidayCountryCode
         showTimeInMenuBar = (try? container.decode(Bool.self, forKey: .showTimeInMenuBar)) ?? defaults.showTimeInMenuBar
         showDockIcon = (try? container.decode(Bool.self, forKey: .showDockIcon)) ?? defaults.showDockIcon
@@ -216,6 +222,15 @@ public enum DurationFormat {
         if hours == 0 { return "\(minutes) 分" }
         if minutes == 0 { return "\(hours) 小时" }
         return "\(hours) 小时 \(minutes) 分"
+    }
+
+    /// `8 小时 30 分钟`（小时与分钟位始终保留，用于下班烟花等庆祝文案）。
+    public static func longText(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours == 0 { return "\(minutes) 分钟" }
+        return "\(hours) 小时 \(minutes) 分钟"
     }
 
     /// `8h30m`，用于状态栏等紧凑场景。

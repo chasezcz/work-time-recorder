@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import WorkTimeCore
 
 /// `--self-check`：不弹窗地构建全部界面并验证布局，用于打包前的自动检查。
@@ -57,17 +58,44 @@ enum SelfCheck {
             failures.append("设置窗口未能创建")
         }
 
-        // 4. 状态栏图标可绘制
+        // 4. 下班烟花庆祝视图可构建
+        let celebrationView = ClockOutCelebrationPresenter.makeContentView(workedSeconds: 8.5 * 3600)
+        celebrationView.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        celebrationView.layoutSubtreeIfNeeded()
+        let textLabels = countViews(of: NSTextField.self, in: celebrationView)
+        let fireworkViews = countViews(of: FireworksView.self, in: celebrationView)
+        record(
+            textLabels >= 2 && fireworkViews == 1,
+            "下班烟花视图构建正常（\(textLabels) 个文案标签 + \(fireworkViews) 个动画画布）",
+            &passes,
+            &failures
+        )
+        if let canvas = findFirst(of: FireworksView.self, in: celebrationView) {
+            canvas.frame = NSRect(x: 0, y: 0, width: 1280, height: 620)
+            canvas.layoutSubtreeIfNeeded()
+            canvas.spawnFirework()
+            let emitterLayers = countLayers(in: canvas.layer)
+            record(
+                emitterLayers >= 1,
+                "烟花发射器可生成粒子（生成 \(emitterLayers) 个发射层）",
+                &passes,
+                &failures
+            )
+        } else {
+            failures.append("未找到烟花画布")
+        }
+
+        // 5. 状态栏图标可绘制
         let icon = MenuBarIcon.make(progress: 0.6, isWorking: true, hasRecord: true)
         record(icon.size.width > 8 && icon.isTemplate, "状态栏图标绘制正常", &passes, &failures)
 
-        // 5. 统计与导出链路
+        // 6. 统计与导出链路
         let stats = store.periodStats(granularity: .week, offset: 0)
         record(stats.buckets.count == 7, "周统计分桶 \(stats.buckets.count) 个", &passes, &failures)
         let csv = store.summaryCSV(preset: .thisMonth)
         record(csv.hasPrefix("\u{FEFF}") && csv.contains("日期"), "汇总 CSV 生成正常", &passes, &failures)
 
-        // 6. 账本核心逻辑（使用内存数据，不写入用户文件）
+        // 7. 账本核心逻辑（使用内存数据，不写入用户文件）
         var ledger = WorkTimeLedger()
         let calendar = store.calendar
         let start = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
@@ -80,12 +108,12 @@ enum SelfCheck {
             failures.append("账本逻辑异常：\(error.localizedDescription)")
         }
 
-        // 7. 时区口径：默认北京时间
+        // 8. 时区口径：默认北京时间
         let utcInstant = Date(timeIntervalSince1970: 1_789_566_600) // 2026-09-15T17:30:00Z
         let beijingKey = AppCalendar.dayKey(for: utcInstant)
         record(beijingKey == "2026-09-16", "默认按北京时间划分日期（该时刻北京时间 \(beijingKey) 00:30）", &passes, &failures)
 
-        // 8. 数据文件时间戳带 +08:00 偏移，且能正确读回
+        // 9. 数据文件时间戳带 +08:00 偏移，且能正确读回
         let tempDirectory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("work-time-recorder-selfcheck-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDirectory) }
@@ -110,21 +138,21 @@ enum SelfCheck {
             failures.append("时区持久化检查失败：\(error.localizedDescription)")
         }
 
-        // 9. Dock / 台前调度集成
+        // 10. Dock / 台前调度集成
         store.applyActivationPolicy()
         let expectedPolicy: NSApplication.ActivationPolicy = store.settings.showDockIcon ? .regular : .accessory
         record(NSApp.activationPolicy() == expectedPolicy, "应用形态与「隐藏 Dock 图标」设置一致（\(expectedPolicy == .regular ? "常规应用" : "仅状态栏")）", &passes, &failures)
         let dockMenu = DockMenu.make(store: store, target: actions as AnyObject)
         record(dockMenu.items.count >= 4, "Dock 右键菜单可构建（\(dockMenu.items.count) 项）", &passes, &failures)
 
-        // 10. 演示模式不得写盘（回归：演示数据曾经被异步落盘污染真实数据）
+        // 11. 演示模式不得写盘（回归：演示数据曾经被异步落盘污染真实数据）
         let beforeDemo = try? Data(contentsOf: store.fileStore.fileURL)
         store.applyDemoState(DemoMode.makeState(calendar: store.calendar))
         store.tick()
         let afterDemo = try? Data(contentsOf: store.fileStore.fileURL)
         record(beforeDemo == afterDemo, "演示模式不会写入真实数据文件", &passes, &failures)
 
-        // 11. 午休扣除：09:00–18:00 默认扣掉 12:00–13:30，净 7.5 小时
+        // 12. 午休扣除：09:00–18:00 默认扣掉 12:00–13:30，净 7.5 小时
         let lunchCalendar = AppCalendar.calendar()
         var lunchLedger = WorkTimeLedger()
         if let start = lunchCalendar.date(bySettingHour: 9, minute: 0, second: 0, of: Date()),
@@ -146,7 +174,7 @@ enum SelfCheck {
             )
         }
 
-        // 12. 每日时间轴：04:00 → 次日 04:00
+        // 13. 每日时间轴：04:00 → 次日 04:00
         let workdayWindow = store.todayWorkdayWindow
         let windowFormatter = AppCalendar.formatter("HH:mm", calendar: store.calendar)
         record(
@@ -179,6 +207,20 @@ enum SelfCheck {
             total += countViews(of: type, in: subview)
         }
         return total
+    }
+
+    private static func findFirst<T: NSView>(of type: T.Type, in view: NSView?) -> T? {
+        guard let view else { return nil }
+        if let match = view as? T { return match }
+        for subview in view.subviews {
+            if let found = findFirst(of: type, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func countLayers(in layer: CALayer?) -> Int {
+        guard let layer else { return 0 }
+        return 1 + (layer.sublayers ?? []).reduce(0) { $0 + countLayers(in: $1) }
     }
 
 }
