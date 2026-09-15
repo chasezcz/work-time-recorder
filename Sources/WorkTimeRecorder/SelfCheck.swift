@@ -56,6 +56,13 @@ enum SelfCheck {
                 &passes,
                 &failures
             )
+            let iconAbove = visible.allSatisfy { ($0 as? ActionButton)?.imagePosition == .imageAbove }
+            record(
+                iconAbove,
+                "打卡按钮图标与文字上下叠放（无横向空隙）",
+                &passes,
+                &failures
+            )
         } else {
             failures.append("未找到打卡操作行")
         }

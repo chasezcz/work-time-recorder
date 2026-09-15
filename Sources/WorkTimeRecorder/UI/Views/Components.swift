@@ -211,7 +211,7 @@ final class ActionButton: NSButton {
         wantsLayer = true
         setButtonType(.momentaryChange)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        heightAnchor.constraint(equalToConstant: 42).isActive = true
         focusRingType = .none
 
         let textColor: NSColor
@@ -227,7 +227,7 @@ final class ActionButton: NSButton {
 
         if let symbol, let image = UI.symbolImage(symbol, size: 12, weight: .semibold) {
             self.image = image
-            imagePosition = .imageLeading
+            imagePosition = .imageAbove
             contentTintColor = textColor
         }
 
