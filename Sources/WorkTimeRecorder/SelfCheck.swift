@@ -21,6 +21,13 @@ enum SelfCheck {
             &passes,
             &failures
         )
+        let footerButtons = countViews(of: FooterButton.self, in: popoverView)
+        record(
+            footerButtons == 3,
+            "页脚三项均分（分析 / 设置 / 退出）",
+            &passes,
+            &failures
+        )
 
         // 2. 分析窗口（统计 / 节假日 / 导出）
         let analysisController = AnalysisWindowController(store: store)

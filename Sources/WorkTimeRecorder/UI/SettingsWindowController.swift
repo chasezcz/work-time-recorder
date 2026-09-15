@@ -87,7 +87,7 @@ final class SettingsViewController: NSViewController {
         return field
     }()
     private let holidayCacheLabel = UI.label("", font: Fonts.system(11), color: .secondaryLabelColor)
-    private lazy var refreshHolidayButton = NSButton(title: "立即更新", target: self, action: #selector(refreshHolidays))
+    private lazy var refreshHolidayButton = NSButton(title: "更新节假日", target: self, action: #selector(refreshHolidays))
 
     private lazy var menuBarTimeSwitch: NSSwitch = makeSwitch(action: #selector(menuBarTimeToggled(_:)))
     private lazy var hideDockIconSwitch: NSSwitch = makeSwitch(action: #selector(hideDockIconToggled(_:)))

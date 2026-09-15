@@ -48,7 +48,6 @@ final class PopoverViewController: NSViewController {
 
     private lazy var analysisButton = FooterButton(title: "分析", symbol: "chart.bar.xaxis", target: self, action: #selector(showAnalysis))
     private lazy var settingsButton = FooterButton(title: "设置", symbol: "gearshape", target: self, action: #selector(showSettings))
-    private lazy var refreshHolidayButton = FooterButton(title: "更新节假日", symbol: "arrow.triangle.2.circlepath", target: self, action: #selector(refreshHolidays))
     private lazy var quitButton = FooterButton(title: "退出", symbol: "power", target: self, action: #selector(quitApp))
 
     init(store: AppStore, actions: AppActions?) {
@@ -171,11 +170,10 @@ final class PopoverViewController: NSViewController {
     }
 
     private func buildFooter(into stack: NSStackView) {
-        let footer = UI.horizontalStack(spacing: 6, alignment: .centerY)
+        let footer = UI.horizontalStack(spacing: 8, alignment: .centerY)
         footer.distribution = .fillEqually
         footer.addArrangedSubview(analysisButton)
         footer.addArrangedSubview(settingsButton)
-        footer.addArrangedSubview(refreshHolidayButton)
         footer.addArrangedSubview(quitButton)
         stack.addArrangedSubview(footer)
     }
@@ -376,10 +374,6 @@ final class PopoverViewController: NSViewController {
 
     @objc private func showSettings() {
         actions?.showSettings()
-    }
-
-    @objc private func refreshHolidays() {
-        Task { await store.refreshHolidays() }
     }
 
     @objc private func quitApp() {
