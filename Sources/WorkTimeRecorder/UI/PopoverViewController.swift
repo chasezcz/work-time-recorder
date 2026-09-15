@@ -157,6 +157,11 @@ final class PopoverViewController: NSViewController {
         row.addArrangedSubview(clockOutButton)
         row.addArrangedSubview(undoButton)
         stack.addArrangedSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: stack.trailingAnchor),
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
         stack.addArrangedSubview(targetMenu)
     }
 
@@ -177,6 +182,11 @@ final class PopoverViewController: NSViewController {
         footer.addArrangedSubview(settingsButton)
         footer.addArrangedSubview(quitButton)
         stack.addArrangedSubview(footer)
+        NSLayoutConstraint.activate([
+            footer.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: stack.trailingAnchor),
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
     }
 
     private func separator() -> NSBox {

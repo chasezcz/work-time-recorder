@@ -24,10 +24,22 @@ enum SelfCheck {
         let footerButtons = countViews(of: FooterButton.self, in: popoverView)
         record(
             footerButtons == 3,
-            "页脚三项均分（分析 / 设置 / 退出）",
+            "页脚按钮数量为 3（分析 / 设置 / 退出）",
             &passes,
             &failures
         )
+        if let footer = findStackView(containing: FooterButton.self, in: popoverView) {
+            let visible = footer.arrangedSubviews.filter { !$0.isHidden }
+            let widths = Set(visible.map { Int($0.frame.width.rounded()) })
+            record(
+                footer.frame.width >= 300 && widths.count == 1 && visible.count == 3,
+                "页脚实际占满整行且三项等宽（\(Int(footer.frame.width))pt）",
+                &passes,
+                &failures
+            )
+        } else {
+            failures.append("未找到页脚")
+        }
         let actionRow = findStackView(containing: ActionButton.self, in: popoverView)
         record(
             actionRow?.distribution == .fillEqually,
@@ -35,6 +47,18 @@ enum SelfCheck {
             &passes,
             &failures
         )
+        if let row = actionRow {
+            let visible = row.arrangedSubviews.filter { !$0.isHidden }
+            let widths = Set(visible.map { Int($0.frame.width.rounded()) })
+            record(
+                row.frame.width >= 300 && !visible.isEmpty && widths.count == 1,
+                "打卡操作行实际占满整行（\(Int(row.frame.width))pt，可见按钮等宽 \(widths.map(String.init).joined(separator: "/"))）",
+                &passes,
+                &failures
+            )
+        } else {
+            failures.append("未找到打卡操作行")
+        }
 
         // 2. 分析窗口（统计 / 节假日 / 导出）
         let analysisController = AnalysisWindowController(store: store)
