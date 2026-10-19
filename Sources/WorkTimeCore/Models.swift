@@ -1,16 +1,18 @@
 import Foundation
 
-/// 打卡来源：手动、解锁自动上班、锁屏自动下班。
+/// 打卡来源：手动、解锁自动上班、锁屏自动下班、跨天自动收口。
 public enum ClockSource: String, Codable, CaseIterable, Sendable {
     case manual
     case autoUnlock
     case autoLock
+    case autoRollover
 
     public var displayName: String {
         switch self {
         case .manual: return "手动打卡"
         case .autoUnlock: return "解锁自动上班"
         case .autoLock: return "锁屏自动下班"
+        case .autoRollover: return "跨天自动收口"
         }
     }
 
@@ -19,6 +21,7 @@ public enum ClockSource: String, Codable, CaseIterable, Sendable {
         case .manual: return "手动"
         case .autoUnlock: return "自动·解锁"
         case .autoLock: return "自动·锁屏"
+        case .autoRollover: return "自动·跨天"
         }
     }
 
@@ -27,6 +30,7 @@ public enum ClockSource: String, Codable, CaseIterable, Sendable {
         case .manual: return "hand.tap"
         case .autoUnlock: return "lock.open"
         case .autoLock: return "lock"
+        case .autoRollover: return "calendar.badge.clock"
         }
     }
 }

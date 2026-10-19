@@ -85,6 +85,7 @@ final class AppStore: ObservableObject {
 
     func tick() {
         now = Date()
+        reconcileCrossDaySession(at: now)
         checkTargetReminder()
     }
 
@@ -262,6 +263,7 @@ final class AppStore: ObservableObject {
     private func handleBecameActive() {
         let date = Date()
         now = date
+        reconcileCrossDaySession(at: date)
 
         guard AutoClockPolicy.shouldAutoClockIn(
             settings: state.settings,
@@ -285,6 +287,7 @@ final class AppStore: ObservableObject {
     private func handleScreenLocked() {
         let date = Date()
         now = date
+        reconcileCrossDaySession(at: date)
 
         guard AutoClockPolicy.shouldAutoClockOut(
             settings: state.settings,
@@ -310,6 +313,15 @@ final class AppStore: ObservableObject {
         } catch {
             NSLog("[WorkTimeRecorder] 自动下班失败：%@", String(describing: error))
         }
+    }
+
+    /// 新的一天开始后，把前一天尚未结束的打卡收口到 0 点，避免工时串到后一天。
+    private func reconcileCrossDaySession(at date: Date) {
+        var ledger = state.ledger
+        guard let closedKey = ledger.closeCrossDayActiveSession(at: date, calendar: calendar) else { return }
+        state.ledger = ledger
+        setLastEvent("已自动收口 \(closedKey) 的跨天打卡")
+        persist()
     }
 
     /// 工时达标时发一次系统通知。

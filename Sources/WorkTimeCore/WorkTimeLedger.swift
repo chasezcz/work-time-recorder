@@ -157,6 +157,29 @@ public struct WorkTimeLedger: Codable, Equatable, Sendable {
         return day
     }
 
+    /// 收口跨天仍未结束的打卡：把开始于更早日期的进行中片段结束在新一天 0 点。
+    ///
+    /// 返回被收口的日期键；没有跨天片段时返回 `nil`。
+    @discardableResult
+    public mutating func closeCrossDayActiveSession(
+        at date: Date,
+        source: ClockSource = .autoRollover,
+        calendar: Calendar = AppCalendar.calendar()
+    ) -> String? {
+        guard let active = activeEntry() else { return nil }
+        let currentKey = AppCalendar.dayKey(for: date, calendar: calendar)
+        guard active.dateKey < currentKey else { return nil }
+        guard let dayStart = calendar.dateInterval(of: .day, for: date)?.start else { return nil }
+        guard dayStart > active.session.start else { return nil }
+
+        var day = days[active.dateKey] ?? WorkDay(dateKey: active.dateKey)
+        guard let index = day.sessions.firstIndex(where: { $0.id == active.session.id }) else { return nil }
+        day.sessions[index].end = dayStart
+        day.sessions[index].endSource = source
+        days[active.dateKey] = day
+        return active.dateKey
+    }
+
     /// 标记当天已经提醒过目标达成。
     public mutating func markTargetNotified(dayKey: String) {
         var day = days[dayKey] ?? WorkDay(dateKey: dayKey)

@@ -62,6 +62,21 @@ import Testing
         )
     }
 
+    @Test func autoClockInFiresAfterCrossDayRollover() throws {
+        var ledger = WorkTimeLedger()
+        try ledger.clockIn(at: date("2026-09-14 09:00"), source: .autoUnlock, calendar: calendar)
+        _ = ledger.closeCrossDayActiveSession(at: date("2026-09-15 09:30"), calendar: calendar)
+
+        #expect(
+            AutoClockPolicy.shouldAutoClockIn(
+                settings: Settings(automaticClockInEnabled: true, autoClockInHour: 4, autoClockInMinute: 0),
+                ledger: ledger,
+                now: date("2026-09-15 09:30"),
+                calendar: calendar
+            )
+        )
+    }
+
     @Test func autoClockInDoesNotFireAfterManualClockOut() throws {
         var ledger = WorkTimeLedger()
         try ledger.clockIn(at: date("2026-09-15 08:00"), source: .manual, calendar: calendar)

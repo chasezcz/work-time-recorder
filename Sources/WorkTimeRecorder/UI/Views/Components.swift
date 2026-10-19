@@ -392,6 +392,7 @@ extension ClockSource {
         case .manual: return Theme.accent
         case .autoUnlock: return Theme.teal
         case .autoLock: return Theme.warning
+        case .autoRollover: return Theme.accentSoft
         }
     }
 }

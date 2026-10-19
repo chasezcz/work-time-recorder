@@ -122,6 +122,37 @@ import Testing
         #expect(!ledger.isWorking)
     }
 
+    @Test func crossDayActiveSessionClosesAtMidnight() throws {
+        var ledger = WorkTimeLedger()
+        try ledger.clockIn(at: date("2026-10-16 09:36"), source: .autoUnlock, calendar: calendar)
+
+        let closedKey = ledger.closeCrossDayActiveSession(at: date("2026-10-17 09:29"), calendar: calendar)
+
+        #expect(closedKey == "2026-10-16")
+        let session = ledger.day("2026-10-16").sessions[0]
+        #expect(session.end == date("2026-10-17 00:00"))
+        #expect(session.endSource == .autoRollover)
+        #expect(!ledger.isWorking)
+
+        let nextDay = ledger.workedSeconds(
+            forDayKey: "2026-10-17",
+            now: date("2026-10-17 10:00"),
+            calendar: calendar
+        )
+        #expect(nextDay == 0)
+    }
+
+    @Test func crossDayRolloverLeavesSameDaySessionRunning() throws {
+        var ledger = WorkTimeLedger()
+        try ledger.clockIn(at: date("2026-10-17 09:00"), source: .manual, calendar: calendar)
+
+        let closedKey = ledger.closeCrossDayActiveSession(at: date("2026-10-17 18:00"), calendar: calendar)
+
+        #expect(closedKey == nil)
+        #expect(ledger.isWorking)
+        #expect(ledger.day("2026-10-17").sessions[0].end == nil)
+    }
+
     @Test func targetOverrideTakesPrecedence() throws {
         var ledger = WorkTimeLedger()
         try ledger.clockIn(at: date("2026-09-15 09:00"), source: .manual, calendar: calendar)
