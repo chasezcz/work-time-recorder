@@ -113,10 +113,14 @@ private final class StressAppDelegate: NSObject, AppActions {
         case 6:
             if analysisWC == nil { analysisWC = AnalysisWindowController(store: store) }
             analysisWC?.showWindow(nil)
-        case 8, 14, 33:
+        case 8, 14, 33, 38:
             // 切统计粒度（日/周/月/季）同时触发重建明细和 NSBox 分隔线
             if let tabs = (analysisWC as? AnalysisWindowController)?.contentViewController as? AnalysisTabViewController {
                 tabs.selectTab((tick / 40) % 3)
+            }
+            if let statsVC = findStatisticsVC() {
+                let modes: [PeriodGranularity] = [.day, .week, .month, .year, .quarter]
+                statsVC.setGranularityForTesting(modes[tick % modes.count])
             }
             postGranularityChange()
         case 11, 35:
@@ -156,6 +160,18 @@ private final class StressAppDelegate: NSObject, AppActions {
         }
     }
 
+    private func findStatisticsVC() -> StatisticsViewController? {
+        guard let root = (analysisWC as? AnalysisWindowController)?.window?.contentView else { return nil }
+        return findInSubviews(root)
+    }
+    private func findInSubviews(_ view: NSView) -> StatisticsViewController? {
+        for sub in view.subviews {
+            if let found = sub as? StatisticsViewController { return found }
+            if let nested = findInSubviews(sub) { return nested }
+        }
+        return nil
+    }
+
     private func postGranularityChange() {
         // 通过向窗口内容发刷新事件间接模拟
         store.objectWillChange.send()
@@ -177,4 +193,17 @@ private final class StressAppDelegate: NSObject, AppActions {
     @objc func showExport() {}
     @objc func showDayEditor(dayKey: String) {}
     @objc func showTodayEditor() {}
+}
+
+
+extension StatisticsViewController {
+    func setGranularityForTesting(_ value: PeriodGranularity) {
+        // 通过模拟 segment 切换
+        for sub in view.subviews {
+            if let seg = sub as? NSSegmentedControl {
+                seg.selectedSegment = PeriodGranularity.allCases.firstIndex(of: value) ?? 0
+            }
+        }
+        granularityChangedForSelfCheck()
+    }
 }

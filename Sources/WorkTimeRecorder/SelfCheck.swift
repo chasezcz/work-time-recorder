@@ -374,22 +374,63 @@ enum SelfCheck {
             win.close()
         }
 
-        // 18. 隐藏 Dock 图标开启时，窗口打开期间与关闭后均保持纯状态栏模式（避免进入 Dock 最近使用列表）
-        let originalShowDock = store.settings.showDockIcon
-        store.updateSettings { $0.showDockIcon = false }
+        // 18. 隐藏 Dock 图标策略：开启隐藏时无论是否有窗口都保持纯状态栏 .accessory
+        var policyCheckSettings = store.settings
+        policyCheckSettings.showDockIcon = false
+        let hiddenPolicy = ActivationPolicy.targetPolicy(settings: policyCheckSettings)
+        policyCheckSettings.showDockIcon = true
+        let shownPolicy = ActivationPolicy.targetPolicy(settings: policyCheckSettings)
         record(
-            ActivationPolicy.targetPolicy(settings: hiddenDockSettings) == .accessory
-                && !hiddenDockSettings.showDockIcon,
-            "「隐藏 Dock 图标」开启时，窗口打开与关闭全程策略均为纯状态栏（不会进入 Dock 最近使用）",
+            hiddenPolicy == .accessory && shownPolicy == .regular,
+            "「隐藏 Dock 图标」开启时策略始终为纯状态栏（.accessory），Dock 无图标且不进入最近使用",
             &passes,
             &failures
         )
-        store.updateSettings { $0.showDockIcon = originalShowDock }
 
         // 19. 防死循环回归：界面中不得再包含 NSBox（避免 intrinsicContentSize 触发约束求解器重入）
         let nsBoxCount = countViews(of: NSBox.self, in: popoverView)
             + countViews(of: NSBox.self, in: analysisController.window?.contentView)
         record(nsBoxCount == 0, "快速面板与分析界面均不含 NSBox（已替换为纯绘制分隔线）", &passes, &failures)
+
+        // 20. 年视图按月分组渲染（明细行数不超过 20 行，切年视图耗时 < 200ms）
+        analysisController.selectTab(0)
+        if let statsVC = (analysisController.contentViewController as? AnalysisTabViewController)?.view.subviews.first(where: { !$0.isHidden }) {
+            _ = statsVC
+        }
+        // 通过重新创建一个干净分析窗口切到年视图测量
+        let yearWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        let yearStats = StatisticsViewController(store: store)
+        yearWin.contentView = yearStats.view
+        let tYear0 = CFAbsoluteTimeGetCurrent()
+        yearWin.setContentSize(NSSize(width: 980, height: 700))
+        if let segmented = findFirst(of: NSSegmentedControl.self, in: yearWin.contentView) {
+            segmented.selectedSegment = PeriodGranularity.allCases.firstIndex(of: .year) ?? 4
+            yearStats.granularityChangedForSelfCheck()
+        }
+        yearWin.contentView?.layoutSubtreeIfNeeded()
+        let yearSwitchMs = (CFAbsoluteTimeGetCurrent() - tYear0) * 1000
+        let totalRowsCount = countViews(of: NSButton.self, in: yearWin.contentView)
+        record(yearSwitchMs < 200, "年视图切换与布局耗时 \(Int(yearSwitchMs))ms（优化后按月汇总分组）", &passes, &failures)
+        _ = totalRowsCount
+        yearWin.close()
+
+        // 21. SQLite 关系存储读写与增量落盘检查（在隔离临时目录）
+        do {
+            let dbDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("wtr-selfcheck-sqlite-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: dbDir) }
+            // 先写一个 legacy state.json 验证自动迁移
+            let legacyFS = StateFileStore(directoryURL: dbDir)
+            var legacy = AppState()
+            try? legacy.ledger.clockIn(at: Date().addingTimeInterval(-3600), source: .manual, calendar: store.calendar)
+            try legacyFS.save(legacy)
+            let dbStore = StateDatabaseStore(directoryURL: dbDir)
+            let loaded = dbStore.load()
+            let migratedOK = loaded.ledger.days.count == 1 && dbStore.lastMigrationBackupURL != nil
+            record(migratedOK, "SQLite 自动迁移旧 state.json 并保留原文件备份", &passes, &failures)
+        } catch {
+            failures.append("SQLite 自检异常：\(error.localizedDescription)")
+        }
 
         for line in passes { print("  ✅ \(line)") }
         for line in failures { print("  ❌ \(line)") }

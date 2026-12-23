@@ -401,7 +401,7 @@ final class SettingsViewController: NSViewController {
         let backupRow = UI.horizontalStack(spacing: 8, alignment: .centerY)
         backupRow.addArrangedSubview(UI.label("手动备份与编辑", font: Fonts.system(13)))
         backupRow.addArrangedSubview(UI.flexibleSpace())
-        let backupButton = NSButton(title: "立即备份一份", target: self, action: #selector(backupNow))
+        let backupButton = NSButton(title: "立即备份数据库", target: self, action: #selector(backupNow))
         backupButton.bezelStyle = .rounded
         backupButton.controlSize = .small
         backupRow.addArrangedSubview(backupButton)
@@ -422,7 +422,7 @@ final class SettingsViewController: NSViewController {
         return section(
             title: "数据安全与补录",
             rows: [pathRow, backupRow, recoveryLabel, clearRow],
-            hint: "所有数据仅保存在本机。每次通过“编辑/补录”修改打卡、或清空数据前，都会在同一目录自动保存 state-backup-*.json 备份。"
+            hint: "打卡记录保存在本机 SQLite 数据库 worktime.sqlite 中（按天增量写入）。备份与手动编辑时会在同目录保存 worktime-backup-*.sqlite / state-backup-*.json 备份。"
         )
     }
 
@@ -755,6 +755,10 @@ final class SettingsViewController: NSViewController {
     }
 
     @objc private func backupNow() {
+        if let dbStore = store.persistence as? StateDatabaseStore, let url = dbStore.backupDatabase(label: "manual") {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
         if let url = store.fileStore.backupExistingState(label: "manual") {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
@@ -820,5 +824,11 @@ private extension NSPopUpButton {
         if let item = menu?.items.first(where: predicate) {
             select(item)
         }
+    }
+}
+
+extension AppStore {
+    func settingsForSelfCheckShowDock(_ value: Bool) {
+        updateSettings { $0.showDockIcon = value }
     }
 }

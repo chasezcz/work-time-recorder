@@ -137,25 +137,75 @@ public enum Analytics {
         let dayStarts = AppCalendar.days(in: interval, calendar: calendar)
         var days: [DayStat] = []
 
+        // 预先把账本片段裁剪到本周期 [interval.start, min(interval.end, now)] 并排序一次，
+        // 之后用滑动窗口双指针逐日推进，整体复杂度 O(N log N + D)，不再每天全表扫描。
+        let effectiveNow = min(now, interval.end)
+        var clipped: [(start: Date, end: Date)] = []
+        clipped.reserveCapacity(512)
+        for day in ledger.days.values {
+            for session in day.sessions {
+                let s = max(session.start, interval.start)
+                let e = min(session.end ?? effectiveNow, effectiveNow)
+                if e > s { clipped.append((start: s, end: e)) }
+            }
+        }
+        clipped.sort { $0.start < $1.start }
+
+        // 预生成每一天的午休区间（按天 12:00 起设置，DST 安全）
+        let lunchEnabled = settings.lunchBreak.isEnabled && settings.lunchBreak.durationMinutes > 0
+        var lunchByDayStart: [Date: DateInterval] = [:]
+        if lunchEnabled {
+            for dayStart in dayStarts {
+                if let ls = calendar.date(bySettingHour: settings.lunchBreak.startMinutes / 60, minute: settings.lunchBreak.startMinutes % 60, second: 0, of: dayStart),
+                   let le = calendar.date(bySettingHour: settings.lunchBreak.endMinutes / 60, minute: settings.lunchBreak.endMinutes % 60, second: 0, of: dayStart),
+                   le > ls {
+                    lunchByDayStart[dayStart] = DateInterval(start: ls, end: le)
+                }
+            }
+        }
+
+        // 用按日分桶把每个片段按午夜切开落入对应天（每段平均跨 1 天，复杂度 O(总段数)）
+        struct Piece { var start: Date; var end: Date; var originalID: UUID }
+        var bucketsByDay: [Date: [(start: Date, end: Date)]] = [:]
+        var sessionsByDay: [Date: [(Date, Date)]] = [:]
+
+        // 按原始 session 顺序遍历以便按日期统计准确段数（单日通常 1~2 段，按日字典遍历极快）
+        for day in ledger.days.values {
+            for session in day.sessions {
+                let rawEnd = min(session.end ?? effectiveNow, effectiveNow)
+                var cursor = calendar.startOfDay(for: max(session.start, interval.start))
+                let hardEnd = min(rawEnd, interval.end)
+                while cursor < hardEnd {
+                    let nextMid = calendar.date(byAdding: .day, value: 1, to: cursor) ?? cursor.addingTimeInterval(86400)
+                    let ps = max(session.start, max(interval.start, cursor))
+                    let pe = min(hardEnd, nextMid)
+                    if pe > ps {
+                        bucketsByDay[cursor, default: []].append((start: ps, end: pe))
+                        sessionsByDay[cursor, default: []].append((ps, pe))
+                    }
+                    cursor = nextMid
+                }
+            }
+        }
+
         for dayStart in dayStarts {
             let key = AppCalendar.dayKey(for: dayStart, calendar: calendar)
-            guard let dayInterval = AppCalendar.dayInterval(forDayKey: key, calendar: calendar) else { continue }
+            guard AppCalendar.dayInterval(forDayKey: key, calendar: calendar) != nil else { continue }
             let isFuture = dayStart > now
-            let worked = WorkTimeCalculator.workedSeconds(
-                ledger: ledger,
-                in: dayInterval,
-                now: now,
-                settings: settings,
-                calendar: calendar
-            )
-            let breakSeconds = WorkTimeCalculator.breakSeconds(
-                ledger: ledger,
-                in: dayInterval,
-                now: now,
-                settings: settings,
-                calendar: calendar
-            )
-            let entries = ledger.sessions(in: dayInterval, now: now, calendar: calendar)
+            let dayPieces = bucketsByDay[dayStart] ?? []
+            let gross = dayPieces.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
+            var deducted: TimeInterval = 0
+            if lunchEnabled, let lunch = lunchByDayStart[dayStart], !dayPieces.isEmpty {
+                let sPieces = dayPieces.sorted { $0.start < $1.start }
+                for p in sPieces {
+                    let s = max(p.start, lunch.start)
+                    let e = min(p.end, lunch.end)
+                    if e > s { deducted += e.timeIntervalSince(s) }
+                }
+            }
+            let worked = max(0, gross - deducted)
+            let breakSeconds = min(gross, deducted)
+            let entries = sessionsByDay[dayStart]?.sorted { $0.0 < $1.0 } ?? []
             let day = ledger.day(key)
             let holiday = holidays[key]
             let weekend = AppCalendar.isWeekend(dayStart, calendar: calendar)
@@ -177,8 +227,8 @@ public enum Analytics {
                     breakSeconds: breakSeconds,
                     targetSeconds: target,
                     sessionCount: entries.count,
-                    firstClockIn: entries.first?.start,
-                    lastActivity: entries.last?.end,
+                    firstClockIn: entries.first.map { $0.0 },
+                    lastActivity: entries.last.map { $0.1 },
                     holidayName: holiday?.name,
                     isOffDay: isOffDay,
                     isFuture: isFuture

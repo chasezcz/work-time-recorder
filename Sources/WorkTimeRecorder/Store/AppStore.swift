@@ -28,6 +28,7 @@ final class AppStore: ObservableObject {
     /// 启动时检测到文件损坏并自动恢复备份的提示。
     @Published private(set) var dataRecoveryMessage: String?
 
+    let persistence: StatePersisting
     let fileStore: StateFileStore
     private let holidayService: HolidayService
     private let screenMonitor: ScreenLockMonitor
@@ -37,6 +38,10 @@ final class AppStore: ObservableObject {
     private var holidayFailureBackoffUntil: Date?
     /// 演示模式下禁止写盘，避免演示数据污染真实记录。
     private(set) var isDemoMode = false
+    /// 尚未落盘的被修改/删除日期键集合（用于 SQLite 按天增量写入）。
+    private var dirtyDayKeys: Set<String> = []
+    private var deletedDayKeys: Set<String> = []
+    private var dirtyMetadata = false
 
     /// 时区口径：默认北京时间，可在设置里切换为跟随系统。
     var timeZone: TimeZone { state.settings.timeZone }
@@ -44,15 +49,42 @@ final class AppStore: ObservableObject {
     var calendar: Calendar { AppCalendar.calendar(timeZone: timeZone) }
 
     init(
-        fileStore: StateFileStore = StateFileStore(),
+        persistence: StatePersisting? = nil,
+        fileStore: StateFileStore? = nil,
         holidayService: HolidayService = HolidayService(),
         screenMonitor: ScreenLockMonitor = ScreenLockMonitor()
     ) {
-        self.fileStore = fileStore
+        let store: StatePersisting
+        if let persistence {
+            store = persistence
+        } else if let fileStore {
+            // 显式传入 fileStore 的调用方（自检、演示、单元测试）一律以该 JSON 文件为存储，绝不触碰真实 SQLite 库。
+            store = fileStore
+        } else {
+            store = StateDatabaseStore()
+        }
+        self.persistence = store
+        if let fileStore {
+            self.fileStore = fileStore
+        } else if let dbStore = store as? StateDatabaseStore {
+            self.fileStore = StateFileStore(directoryURL: dbStore.directoryURL)
+        } else if let fsStore = store as? StateFileStore {
+            self.fileStore = fsStore
+        } else {
+            self.fileStore = StateFileStore()
+        }
+
         self.holidayService = holidayService
         self.screenMonitor = screenMonitor
-        self.state = fileStore.load()
-        if let backup = fileStore.lastCorruptBackupURL {
+        self.state = store.load()
+
+        if let dbStore = store as? StateDatabaseStore {
+            if let backup = dbStore.lastMigrationBackupURL {
+                self.dataRecoveryMessage = "已将历史数据迁移到本地 SQLite 数据库，原数据文件已备份为 \(backup.lastPathComponent)。"
+            } else if let message = dbStore.lastRecoveryMessage {
+                self.dataRecoveryMessage = message
+            }
+        } else if let backup = self.fileStore.lastCorruptBackupURL {
             self.dataRecoveryMessage = "数据文件曾损坏，已备份到 \(backup.lastPathComponent) 后重新启动，可在设置中查看备份。"
         }
     }
@@ -83,7 +115,7 @@ final class AppStore: ObservableObject {
         let repairedCount = startupLedger.repairAutoRolloverOverruns(calendar: calendar)
         if repairedCount > 0 {
             fileStore.backupExistingState(label: "before-rollover-repair")
-            state.ledger = startupLedger
+            updateLedger(startupLedger)
             setLastEvent("已自动修正 \(repairedCount) 条历史跨天收口记录（原数据已备份）")
             persist()
         }
@@ -263,7 +295,7 @@ final class AppStore: ObservableObject {
         return DurationFormat.menuBar(todayWorkedSeconds)
     }
 
-    var dataFileURL: URL { fileStore.fileURL }
+    var dataFileURL: URL { (persistence as? StateDatabaseStore)?.databaseFileURL ?? fileStore.fileURL }
 
     private var currentHolidayIndex: [String: HolidayDay] {
         let year = calendar.component(.year, from: now)
@@ -282,7 +314,7 @@ final class AppStore: ObservableObject {
         var ledger = state.ledger
         do {
             try ledger.clockIn(at: date, source: source, calendar: calendar)
-            state.ledger = ledger
+            updateLedger(ledger)
             setLastEvent(source == .manual ? "已打上班卡 \(Self.timeText(date, timeZone: timeZone))" : "已自动记录上班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             tick()
@@ -297,7 +329,7 @@ final class AppStore: ObservableObject {
         var ledger = state.ledger
         do {
             try ledger.clockOut(at: date, source: source, calendar: calendar)
-            state.ledger = ledger
+            updateLedger(ledger)
             setLastEvent(source == .manual ? "已打下班卡 \(Self.timeText(date, timeZone: timeZone))" : "已自动记录下班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             tick()
@@ -315,7 +347,7 @@ final class AppStore: ObservableObject {
         let date = Date()
         do {
             _ = try ledger.undoLastClockOut(onDayKey: todayKey, now: date, calendar: calendar)
-            state.ledger = ledger
+            updateLedger(ledger)
             setLastEvent("已撤销下班，恢复上班中")
             persist()
             tick()
@@ -347,7 +379,7 @@ final class AppStore: ObservableObject {
            ) {
             do {
                 try ledger.clockOut(at: outcome.end, source: outcome.source, calendar: calendar)
-                state.ledger = ledger
+                updateLedger(ledger)
                 changed = true
                 let label = outcome.source == .autoLock ? "锁屏时已达目标自动下班" : "长时间离席按锁屏时间补下班"
                 setLastEvent("\(label) \(Self.timeText(outcome.end, timeZone: timeZone))")
@@ -373,7 +405,7 @@ final class AppStore: ObservableObject {
             var latest = state.ledger
             do {
                 try latest.clockIn(at: date, source: .autoUnlock, calendar: calendar)
-                state.ledger = latest
+                updateLedger(latest)
                 setLastEvent("已自动记录上班 \(Self.timeText(date, timeZone: timeZone))（解锁）")
                 changed = true
             } catch {
@@ -399,7 +431,7 @@ final class AppStore: ObservableObject {
         var ledger = state.ledger
         do {
             try ledger.clockOut(at: date, source: .autoLock, calendar: calendar)
-            state.ledger = ledger
+            updateLedger(ledger)
             setLastEvent("工时已达标，锁屏自动记录下班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             NotificationService.shared.notify(
@@ -430,7 +462,7 @@ final class AppStore: ObservableObject {
             var ledger = state.ledger
             do {
                 try ledger.clockOut(at: end, source: source, calendar: calendar)
-                state.ledger = ledger
+                updateLedger(ledger)
                 if source == .autoLockAway {
                     setLastEvent("长时间离席自动记录下班 \(Self.timeText(end, timeZone: timeZone))（按锁屏时刻）")
                     if !isDemoMode {
@@ -450,7 +482,7 @@ final class AppStore: ObservableObject {
         case .continueAcrossMidnight:
             var ledger = state.ledger
             if ledger.rolloverActiveSessionContinuingIntoNewDay(at: date, calendar: calendar) != nil {
-                state.ledger = ledger
+                updateLedger(ledger)
                 setLastEvent("已跨零点：昨天的打卡记至 24:00，今天从 00:00 继续计时")
                 persist()
             }
@@ -462,7 +494,7 @@ final class AppStore: ObservableObject {
     private func reconcileCrossDaySession(at date: Date) -> String? {
         var ledger = state.ledger
         guard let closedKey = ledger.closeCrossDayActiveSession(at: date, calendar: calendar) else { return nil }
-        state.ledger = ledger
+        updateLedger(ledger)
         setLastEvent("已自动收口 \(closedKey) 的跨天打卡（记至当天 24:00）")
         persist()
         return closedKey
@@ -480,7 +512,7 @@ final class AppStore: ObservableObject {
 
         var ledger = state.ledger
         ledger.markTargetNotified(dayKey: todayKey)
-        state.ledger = ledger
+        updateLedger(ledger)
         persist()
 
         NotificationService.shared.notify(
@@ -504,7 +536,7 @@ final class AppStore: ObservableObject {
             if sessions.isEmpty, nextLedger.day(key).targetSecondsOverride == nil {
                 nextLedger.removeDay(key)
             }
-            state.ledger = nextLedger
+            updateLedger(nextLedger)
             let count = sessions.count
             setLastEvent(count == 0 ? "已清空 \(key) 的打卡记录（已备份原数据）" : "已保存 \(key) 的 \(count) 段打卡记录")
             persist()
@@ -522,6 +554,7 @@ final class AppStore: ObservableObject {
         mutate(&settings)
         settings.normalize()
         state.settings = settings
+        dirtyMetadata = true
         applyActivationPolicy()
         persist()
         tick()
@@ -541,7 +574,7 @@ final class AppStore: ObservableObject {
             return false
         }
         fileStore.backupExistingState(label: "before-edit-\(key)")
-        state.ledger = ledger
+        updateLedger(ledger)
         let label = AppCalendar.formatter("HH:mm", calendar: calendar).string(from: date)
         setLastEvent("已把 \(AppCalendar.dayLabel(date, calendar: calendar)) 的首次打卡修正为 \(label)")
         persist()
@@ -560,7 +593,7 @@ final class AppStore: ObservableObject {
     func setTarget(hours: Double?, forDayKey key: String) {
         var ledger = state.ledger
         ledger.setTargetOverride(hours.map { max(0.5, min($0, 24)) * 3600 }, dayKey: key)
-        state.ledger = ledger
+        updateLedger(ledger)
         persist()
         tick()
     }
@@ -569,7 +602,7 @@ final class AppStore: ObservableObject {
         fileStore.backupExistingState(label: "before-clear")
         var ledger = WorkTimeLedger()
         ledger.removeAll()
-        state.ledger = ledger
+        updateLedger(ledger)
         persist()
         setLastEvent("已清空全部打卡数据（清空前已自动备份）")
         tick()
@@ -578,8 +611,25 @@ final class AppStore: ObservableObject {
     /// 仅用于 `--demo` 与截图：替换内存状态，不写入磁盘。
     func applyDemoState(_ newState: AppState) {
         isDemoMode = true
+        dirtyDayKeys.removeAll()
+        deletedDayKeys.removeAll()
+        dirtyMetadata = false
         state = newState
         tick()
+    }
+
+    /// App 退出前强制保存并写一份快照。
+    func flushOnExit() {
+        guard !isDemoMode else { return }
+        do {
+            try persistence.save(state)
+            persistence.flushSnapshot(state)
+            dirtyDayKeys.removeAll()
+            deletedDayKeys.removeAll()
+            dirtyMetadata = false
+        } catch {
+            NSLog("[WorkTimeRecorder] 退出落盘失败：%@", String(describing: error))
+        }
     }
 
     func revealDataFileInFinder() {
@@ -648,6 +698,7 @@ final class AppStore: ObservableObject {
                 newState.holidays[key] = days
                 newState.lastHolidayRefresh[key] = Date()
                 state = newState
+                dirtyMetadata = true
                 successCount += 1
             } catch {
                 errors.append("\(year) 年：\(error.localizedDescription)")
@@ -762,12 +813,43 @@ final class AppStore: ObservableObject {
             }
     }
 
+    /// 更新账本并自动记录本次改动的日期键（对比新旧 day 对象，增量写库只写变化的那几天）。
+    private func updateLedger(_ newLedger: WorkTimeLedger) {
+        let oldDays = state.ledger.days
+        let newDays = newLedger.days
+        for (key, day) in newDays where oldDays[key] != day {
+            dirtyDayKeys.insert(key)
+            deletedDayKeys.remove(key)
+        }
+        for key in oldDays.keys where newDays[key] == nil {
+            dirtyDayKeys.remove(key)
+            deletedDayKeys.insert(key)
+        }
+        state.ledger = newLedger
+    }
+
     private func persist() {
         guard !isDemoMode else { return }
         do {
-            try fileStore.save(state)
+            try persistence.saveIncremental(
+                state,
+                changedDays: dirtyDayKeys,
+                deletedDays: deletedDayKeys,
+                metadataChanged: dirtyMetadata
+            )
+            dirtyDayKeys.removeAll()
+            deletedDayKeys.removeAll()
+            dirtyMetadata = false
         } catch {
-            NSLog("[WorkTimeRecorder] 保存失败：%@", String(describing: error))
+            NSLog("[WorkTimeRecorder] SQLite 保存失败，尝试兜底 JSON 写入：%@", String(describing: error))
+            do {
+                try fileStore.save(state)
+                dirtyDayKeys.removeAll()
+                deletedDayKeys.removeAll()
+                dirtyMetadata = false
+            } catch {
+                NSLog("[WorkTimeRecorder] 兜底 JSON 保存也失败：%@", String(describing: error))
+            }
         }
     }
 

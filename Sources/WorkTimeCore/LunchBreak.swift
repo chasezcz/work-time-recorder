@@ -101,16 +101,105 @@ public enum WorkTimeCalculator {
         settings: Settings,
         calendar: Calendar = AppCalendar.calendar()
     ) -> TimeInterval {
+        guard settings.lunchBreak.isEnabled, settings.lunchBreak.durationMinutes > 0 else { return 0 }
+        let breaks = breakIntervals(
+            in: interval,
+            lunch: settings.lunchBreak,
+            calendar: calendar
+        )
+        guard !breaks.isEmpty else { return 0 }
+        let grossInsideLunch = mergedOverlapSeconds(
+            sessions: sessionIntervals(ledger: ledger, in: interval, now: now),
+            against: breaks
+        )
+        return grossInsideLunch
+    }
+
+    /// 从账本中提取与区间相交且非零的 `(start, end)` 片段列表（一次遍历，不重复展开天数）。
+    public static func sessionIntervals(
+        ledger: WorkTimeLedger,
+        in interval: DateInterval,
+        now: Date
+    ) -> [(start: Date, end: Date)] {
+        var result: [(start: Date, end: Date)] = []
+        result.reserveCapacity(64)
+        for day in ledger.days.values {
+            for session in day.sessions {
+                let effectiveEnd = min(session.end ?? now, now)
+                let start = max(session.start, interval.start)
+                let end = min(effectiveEnd, interval.end)
+                if end > start {
+                    result.append((start, end))
+                }
+            }
+        }
+        result.sort { $0.start < $1.start }
+        return result
+    }
+
+    /// 计算一组休息区间（内部先合并重叠休息段）与已排序打卡片段的总重叠秒数：双指针 O(n + m)。
+    static func mergedOverlapSeconds(
+        sessions: [(start: Date, end: Date)],
+        against breakIntervals: [DateInterval]
+    ) -> TimeInterval {
+        guard !sessions.isEmpty, !breakIntervals.isEmpty else { return 0 }
+        let breaks = mergeIntervals(breakIntervals)
         var total: TimeInterval = 0
-        for dayStart in AppCalendar.days(in: interval, calendar: calendar) {
-            let key = AppCalendar.dayKey(for: dayStart, calendar: calendar)
-            guard let lunch = lunchInterval(forDayKey: key, lunch: settings.lunchBreak, calendar: calendar) else { continue }
-            let start = max(lunch.start, interval.start)
-            let end = min(lunch.end, interval.end)
-            guard end > start else { continue }
-            total += ledger.workedSeconds(in: DateInterval(start: start, end: end), now: now)
+        var bi = 0
+        for s in sessions {
+            while bi < breaks.count && breaks[bi].end <= s.start {
+                bi += 1
+            }
+            var j = bi
+            while j < breaks.count && breaks[j].start < s.end {
+                let overlapStart = max(s.start, breaks[j].start)
+                let overlapEnd = min(s.end, breaks[j].end)
+                if overlapEnd > overlapStart {
+                    total += overlapEnd.timeIntervalSince(overlapStart)
+                }
+                j += 1
+            }
         }
         return total
+    }
+
+    private static func mergeIntervals(_ intervals: [DateInterval]) -> [DateInterval] {
+        guard !intervals.isEmpty else { return [] }
+        let sorted = intervals.sorted { $0.start < $1.start }
+        var merged: [DateInterval] = [sorted[0]]
+        for next in sorted.dropFirst() {
+            if next.start <= merged[merged.count - 1].end {
+                let last = merged[merged.count - 1]
+                merged[merged.count - 1] = DateInterval(start: last.start, end: max(last.end, next.end))
+            } else {
+                merged.append(next)
+            }
+        }
+        return merged
+    }
+
+    private static func breakIntervals(
+        in interval: DateInterval,
+        lunch: LunchBreak,
+        calendar: Calendar
+    ) -> [DateInterval] {
+        guard lunch.isEnabled, lunch.durationMinutes > 0 else { return [] }
+        var result: [DateInterval] = []
+        var dayStart = calendar.startOfDay(for: interval.start)
+        while dayStart < interval.end {
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart) else { break }
+            if let ls = calendar.date(bySettingHour: lunch.startMinutes / 60, minute: lunch.startMinutes % 60, second: 0, of: dayStart),
+               let le = calendar.date(bySettingHour: lunch.endMinutes / 60, minute: lunch.endMinutes % 60, second: 0, of: dayStart),
+               le > ls {
+                let start = max(ls, interval.start)
+                let end = min(le, interval.end, dayStart.addingTimeInterval(nextDay.timeIntervalSince(dayStart)))
+                if end > start {
+                    result.append(DateInterval(start: start, end: end))
+                }
+            }
+            dayStart = nextDay
+        }
+        return result
     }
 
     /// 区间内的净工时 = 打卡时长 − 与午休重叠的时长。
@@ -121,9 +210,12 @@ public enum WorkTimeCalculator {
         settings: Settings,
         calendar: Calendar = AppCalendar.calendar()
     ) -> TimeInterval {
-        let gross = ledger.workedSeconds(in: interval, now: now)
+        let sessions = sessionIntervals(ledger: ledger, in: interval, now: now)
+        let gross = sessions.reduce(0) { $0 + ($1.end.timeIntervalSince($1.start)) }
         guard settings.lunchBreak.isEnabled else { return gross }
-        let deducted = breakSeconds(ledger: ledger, in: interval, now: now, settings: settings, calendar: calendar)
+        let breaks = breakIntervals(in: interval, lunch: settings.lunchBreak, calendar: calendar)
+        guard !breaks.isEmpty else { return gross }
+        let deducted = mergedOverlapSeconds(sessions: sessions, against: breaks)
         return max(0, gross - deducted)
     }
 

@@ -19,7 +19,10 @@ let package = Package(
         .library(name: "WorkTimeCore", targets: ["WorkTimeCore"])
     ],
     targets: [
-        .target(name: "WorkTimeCore"),
+        .target(
+            name: "WorkTimeCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
         .executableTarget(name: "WorkTimeRecorder", dependencies: ["WorkTimeCore"]),
         .testTarget(
             name: "WorkTimeCoreTests",

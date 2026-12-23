@@ -57,8 +57,24 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 }
 
+public protocol StatePersisting: AnyObject {
+    func load() -> AppState
+    func save(_ state: AppState) throws
+    func saveIncremental(_ state: AppState, changedDays: Set<String>, deletedDays: Set<String>, metadataChanged: Bool) throws
+    func flushSnapshot(_ state: AppState)
+}
+
+extension StatePersisting {
+    public func saveIncremental(_ state: AppState, changedDays: Set<String>, deletedDays: Set<String>, metadataChanged: Bool) throws {
+        try save(state)
+    }
+
+    public func flushSnapshot(_ state: AppState) {}
+}
+
 /// 状态文件读写：默认存放在 `~/Library/Application Support/WorkTimeRecorder/state.json`。
-public final class StateFileStore {
+/// 自 1.3.0 起主存储为 SQLite（`worktime.sqlite`），StateFileStore 保留用于旧文件迁移与兼容导入。
+public final class StateFileStore: StatePersisting {
     public let directoryURL: URL
     public let fileURL: URL
     /// 上次加载时若因文件损坏触发恢复，这里记录备份文件位置。

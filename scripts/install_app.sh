@@ -29,9 +29,14 @@ fi
 mkdir -p "$DATA_DIR"
 
 echo "==> 备份当前数据文件（退出前快照）"
+DB_FILE="$DATA_DIR/worktime.sqlite"
+if [ -f "$DB_FILE" ]; then
+  /usr/bin/sqlite3 "$DB_FILE" ".backup '$DATA_DIR/worktime-backup-before-upgrade-$STAMP.sqlite'" 2>/dev/null || cp "$DB_FILE" "$DATA_DIR/worktime-backup-before-upgrade-$STAMP.sqlite"
+  echo "    SQLite 数据库已备份为 worktime-backup-before-upgrade-$STAMP.sqlite"
+fi
 if [ -f "$STATE_FILE" ]; then
   cp "$STATE_FILE" "$DATA_DIR/state-backup-before-upgrade-$STAMP.json"
-  echo "    已保存 $DATA_DIR/state-backup-before-upgrade-$STAMP.json"
+  echo "    旧 JSON 文件已备份为 state-backup-before-upgrade-$STAMP.json"
 fi
 
 echo "==> 优雅退出正在运行的旧版实例"
@@ -56,10 +61,7 @@ if [ -n "$RUNNING_PIDS" ]; then
 fi
 
 # 退出完成后再备份一次最终落盘状态（用于替换后核对）
-if [ -f "$STATE_FILE" ]; then
-  FINAL_SNAPSHOT="$(mktemp -t worktime-final-state).json"
-  cp "$STATE_FILE" "$FINAL_SNAPSHOT"
-fi
+
 
 if [ -d "$DEST" ]; then
   BACKUP_APP="$ROOT/dist/工时记录.before-$STAMP.app"
@@ -95,14 +97,22 @@ if ! kill -0 "$NEW_PID" 2>/dev/null; then
   exit 1
 fi
 
-# 核对状态文件仍可读且包含今日记录
-/usr/bin/python3 - "$STATE_FILE" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-days = data.get("ledger", {}).get("days", {})
-print(f"数据校验通过：共 {len(days)} 天记录；版本 {data.get('settings', {}).get('dailyTargetSeconds', 0)} 秒目标配置正常")
-PY
+# 核对数据库/数据文件仍可读
+/usr/bin/python3 - "$DATA_DIR" <<'PYCHECK'
+import json, os, sqlite3, sys
+data_dir = sys.argv[1]
+db = os.path.join(data_dir, "worktime.sqlite")
+if os.path.exists(db):
+    con = sqlite3.connect(db)
+    cnt = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    con.close()
+    print(f"SQLite 数据校验通过：当前共 {cnt} 段打卡记录")
+else:
+    state = os.path.join(data_dir, "state.json")
+    if os.path.exists(state):
+        with open(state) as f:
+            data = json.load(f)
+        print(f"JSON 数据校验通过：共 {len(data.get('ledger', {}).get('days', {}))} 天记录")
+PYCHECK
 
-rm -f "${FINAL_SNAPSHOT:-}"
 echo "安装并启动成功！新进程 PID：$NEW_PID"

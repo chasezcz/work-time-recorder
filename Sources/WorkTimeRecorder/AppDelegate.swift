@@ -121,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        store.flushOnExit()
         releaseSingleInstanceLock()
     }
 

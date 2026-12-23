@@ -49,6 +49,7 @@ final class StatisticsViewController: NSViewController {
     private let timelineStack = UI.verticalStack(spacing: 6)
     private let dayListStack = UI.verticalStack(spacing: 0)
     private let dayListHint = UI.label("", font: Fonts.system(11), color: .secondaryLabelColor)
+    private let dayRowHintLabel = UI.label("（点击某一行可补录/修改当天打卡）", font: Fonts.system(10.5), color: .secondaryLabelColor)
 
     init(store: AppStore) {
         self.store = store
@@ -171,7 +172,7 @@ final class StatisticsViewController: NSViewController {
         let card = CardView(padding: 14, spacing: 8)
         let header = UI.horizontalStack(spacing: 8, alignment: .centerY)
         header.addArrangedSubview(UI.label("每日明细", font: Fonts.system(13, .semibold)))
-        header.addArrangedSubview(UI.label("（点击某一行可补录/修改当天打卡）", font: Fonts.system(10.5), color: .secondaryLabelColor))
+        header.addArrangedSubview(dayRowHintLabel)
         header.addArrangedSubview(UI.flexibleSpace())
         header.addArrangedSubview(dayListHint)
         addFullWidth(header, to: card.contentStack)
@@ -326,18 +327,66 @@ final class StatisticsViewController: NSViewController {
     }
 
     private var lastDayListSignature = ""
+    private var expandedMonthKeys: Set<String> = []
 
     private func rebuildDayList(_ stats: PeriodStats) {
-        let rowsToCheck = granularity == .day ? stats.days : stats.days.filter { $0.hasRecords || $0.isFuture == false }
-        let signature = rowsToCheck.map { "\($0.dateKey):\(Int($0.workedSeconds / 60)):\($0.sessionCount):\(Int($0.targetSeconds)):\($0.isFuture)" }.joined(separator: "|")
-        guard signature != lastDayListSignature else { return }
-        lastDayListSignature = signature
-        dayListStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        let rows = granularity == .day ? stats.days : stats.days.filter { $0.hasRecords || $0.isFuture == false }
         let missing = stats.days.filter { !$0.hasRecords && !$0.isOffDay && !$0.isFuture }.count
         dayListHint.stringValue = missing > 0 ? "有 \(missing) 个工作日没有打卡记录" : ""
+        let isGroupMode = granularity == .year || granularity == .quarter
+        dayRowHintLabel.stringValue = isGroupMode ? "（按月汇总，点击月份可展开每天）" : "（点击某一行可补录/修改当天打卡）"
 
+        // 性能优化（年视图不再一次渲染 357 行）：
+        // - 周 / 月视图：直接列每天（最多 31 行）
+        // - 季度 / 年视图：默认显示「按月汇总」行（季度 3 行、全年 12 行），点击某个月再展开该月的每日明细
+        if granularity == .year || granularity == .quarter {
+            rebuildGroupedDayList(stats)
+            return
+        }
+        rebuildFlatDayList(rows: stats.days.filter { $0.hasRecords || !$0.isFuture }, headerPrefix: nil)
+    }
+
+    private func rebuildGroupedDayList(_ stats: PeriodStats) {
+        var monthOrder: [String] = []
+        var grouped: [String: [DayStat]] = [:]
+        for day in stats.days {
+            let monthKey = String(day.dateKey.prefix(7))
+            if grouped[monthKey] == nil {
+                monthOrder.append(monthKey)
+                grouped[monthKey] = []
+            }
+            grouped[monthKey]?.append(day)
+        }
+
+        let expandedPart = expandedMonthKeys.sorted().joined(separator: ",")
+        let sigPart = monthOrder.map { monthKey -> String in
+            let days = grouped[monthKey] ?? []
+            let totalMin = Int(days.reduce(0) { $0 + $1.workedSeconds } / 60)
+            return "\(monthKey):\(totalMin):\(days.filter(\.hasRecords).count):\(expandedMonthKeys.contains(monthKey))"
+        }.joined(separator: "|")
+        let signature = "grouped|\(expandedPart)|\(sigPart)"
+        guard signature != lastDayListSignature else { return }
+        lastDayListSignature = signature
+
+        dayListStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (index, monthKey) in monthOrder.enumerated() {
+            let days = grouped[monthKey] ?? []
+            addFullWidth(makeMonthGroupRow(monthKey: monthKey, days: days), to: dayListStack)
+            if expandedMonthKeys.contains(monthKey) {
+                for day in days {
+                    addFullWidth(makeDayRow(day), to: dayListStack)
+                }
+            } else if index != monthOrder.count - 1 {
+                addFullWidth(UI.separatorLine(), to: dayListStack)
+            }
+        }
+    }
+
+    private func rebuildFlatDayList(rows: [DayStat], headerPrefix: String?) {
+        let signature = rows.map { "\($0.dateKey):\(Int($0.workedSeconds / 60)):\($0.sessionCount):\(Int($0.targetSeconds)):\($0.isFuture)" }.joined(separator: "|") + "|flat"
+        guard signature != lastDayListSignature else { return }
+        lastDayListSignature = signature
+
+        dayListStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard !rows.isEmpty else {
             addFullWidth(
                 UI.label("当前周期还没有打卡记录", font: Fonts.system(12), color: .tertiaryLabelColor),
@@ -345,13 +394,83 @@ final class StatisticsViewController: NSViewController {
             )
             return
         }
-
         for (index, day) in rows.enumerated() {
             addFullWidth(makeDayRow(day), to: dayListStack)
             if index != rows.count - 1 {
-                UI.fillWidth(UI.separatorLine(), in: dayListStack)
+                addFullWidth(UI.separatorLine(), to: dayListStack)
             }
         }
+    }
+
+    private func makeMonthGroupRow(monthKey: String, days: [DayStat]) -> NSView {
+        let isExpanded = expandedMonthKeys.contains(monthKey)
+        let button = NSButton()
+        button.isBordered = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.target = self
+        button.action = #selector(monthGroupToggled(_:))
+        button.identifier = NSUserInterfaceItemIdentifier(monthKey)
+        button.toolTip = "点击展开或收起 \(monthKey) 的每日明细"
+
+        let row = UI.horizontalStack(spacing: 12, alignment: .centerY)
+        let chevron = UI.label(isExpanded ? "▾" : "▸", font: Fonts.system(11, .semibold), color: Theme.accent)
+        chevron.widthAnchor.constraint(equalToConstant: 14).isActive = true
+
+        let left = UI.verticalStack(spacing: 2)
+        let parts = monthKey.split(separator: "-")
+        let title = parts.count == 2 ? "\(parts[0])年\(Int(parts[1]) ?? 0)月" : monthKey
+        left.addArrangedSubview(UI.label(title, font: Fonts.system(12.5, .semibold)))
+        let activeDays = days.filter(\.hasRecords).count
+        left.addArrangedSubview(UI.label("打卡 \(activeDays) 天（点击展开每日明细）", font: Fonts.system(10), color: .tertiaryLabelColor))
+
+        let totalWorked = days.reduce(0) { $0 + $1.workedSeconds }
+        let totalTarget = days.reduce(0) { $0 + $1.targetSeconds }
+        let totalOvertime = days.reduce(0) { $0 + $1.overtimeSeconds }
+        let ratio = totalTarget > 0 ? min(1, totalWorked / totalTarget) : (totalWorked > 0 ? 1 : 0)
+
+        row.addArrangedSubview(chevron)
+        row.addArrangedSubview(left)
+        row.addArrangedSubview(UI.flexibleSpace())
+        row.addArrangedSubview(UI.label(totalOvertime > 0 ? "加班 \(DurationFormat.text(totalOvertime))" : "", font: Fonts.system(10.5), color: Theme.warningText, alignment: .right))
+        let worked = UI.label(DurationFormat.text(totalWorked), font: Fonts.mono(12.5, .semibold), alignment: .right)
+        worked.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        row.addArrangedSubview(worked)
+        let target = UI.label(totalTarget > 0 ? "/ \(DurationFormat.text(totalTarget))" : "", font: Fonts.system(10.5), color: .tertiaryLabelColor, alignment: .right)
+        target.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        row.addArrangedSubview(target)
+        let status = UI.label("\(Int((ratio * 100).rounded()))%", font: Fonts.system(11, .medium), color: ratio >= 1 ? Theme.teal : .secondaryLabelColor, alignment: .right)
+        status.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        row.addArrangedSubview(status)
+
+        row.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            row.topAnchor.constraint(equalTo: button.topAnchor, constant: 7),
+            row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -7)
+        ])
+
+        // 上方包一层标题提示
+        let wrapper = NSView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(button)
+        button.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor).isActive = true
+        button.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor).isActive = true
+        button.topAnchor.constraint(equalTo: wrapper.topAnchor).isActive = true
+        button.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor).isActive = true
+        return wrapper
+    }
+
+    @objc private func monthGroupToggled(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue else { return }
+        if expandedMonthKeys.contains(key) {
+            expandedMonthKeys.remove(key)
+        } else {
+            expandedMonthKeys.insert(key)
+        }
+        lastDayListSignature = "" // 强制刷新一次分组显示
+        refresh()
     }
 
     private func makeDayRow(_ day: DayStat) -> NSView {
@@ -499,5 +618,13 @@ final class DayRowButtonView: NSView {
         if let target, let action {
             _ = (target as? NSObject)?.perform(action, with: self)
         }
+    }
+}
+
+
+extension StatisticsViewController {
+    func granularityChangedForSelfCheck() {
+        offset = 0
+        refresh()
     }
 }
