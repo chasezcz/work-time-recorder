@@ -50,7 +50,7 @@ public struct AppState: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         settings = (try? container.decode(Settings.self, forKey: .settings)) ?? Settings()
-        ledger = (try? container.decode(WorkTimeLedger.self, forKey: .ledger)) ?? WorkTimeLedger()
+        ledger = try container.decodeIfPresent(WorkTimeLedger.self, forKey: .ledger) ?? WorkTimeLedger()
         holidays = (try? container.decode([String: [HolidayDay]].self, forKey: .holidays)) ?? [:]
         lastHolidayRefresh = (try? container.decode([String: Date].self, forKey: .lastHolidayRefresh)) ?? [:]
         createdAt = (try? container.decode(Date.self, forKey: .createdAt)) ?? Date()
@@ -61,6 +61,8 @@ public struct AppState: Codable, Equatable, Sendable {
 public final class StateFileStore {
     public let directoryURL: URL
     public let fileURL: URL
+    /// 上次加载时若因文件损坏触发恢复，这里记录备份文件位置。
+    public private(set) var lastCorruptBackupURL: URL?
 
     public init(directoryURL: URL? = nil) {
         let directory = directoryURL ?? FileManager.default
@@ -70,6 +72,7 @@ public final class StateFileStore {
             ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("WorkTimeRecorder", isDirectory: true)
         self.directoryURL = directory
         self.fileURL = directory.appendingPathComponent("state.json")
+        self.lastCorruptBackupURL = nil
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
@@ -118,7 +121,29 @@ public final class StateFileStore {
             // 数据损坏时先备份，再以全新状态启动，避免用户数据被静默覆盖。
             let backup = directoryURL.appendingPathComponent("state-corrupt-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.copyItem(at: fileURL, to: backup)
+            lastCorruptBackupURL = backup
             return AppState()
+        }
+    }
+
+    /// 在修改或清空前把当前数据文件复制一份带时间戳的备份，返回备份文件 URL。
+    @discardableResult
+    public func backupExistingState(label: String = "backup") -> URL? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              (attrs[.size] as? NSNumber)?.intValue ?? 0 > 0 else { return nil }
+        let stamp = AppCalendar.formatter("yyyyMMdd-HHmmss").string(from: Date())
+        let safeLabel = label.replacingOccurrences(of: " ", with: "-")
+        var backup = directoryURL.appendingPathComponent("state-backup-\(safeLabel)-\(stamp).json")
+        var counter = 1
+        while FileManager.default.fileExists(atPath: backup.path) {
+            backup = directoryURL.appendingPathComponent("state-backup-\(safeLabel)-\(stamp)-\(counter).json")
+            counter += 1
+        }
+        do {
+            try FileManager.default.copyItem(at: fileURL, to: backup)
+            return backup
+        } catch {
+            return nil
         }
     }
 

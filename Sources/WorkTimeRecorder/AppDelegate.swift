@@ -1,10 +1,21 @@
 import AppKit
+import Foundation
+import WorkTimeCore
 
-/// 打开主窗口/设置窗口的统一入口，供状态栏面板调用。
+/// 打开主窗口/设置窗口/补录窗口的统一入口，供状态栏面板与菜单调用。
 @MainActor
 protocol AppActions: AnyObject {
     func showAnalysis()
     func showSettings()
+    func showExport()
+    func showDayEditor(dayKey: String)
+    func showTodayEditor()
+}
+
+extension AppActions {
+    func showExport() {}
+    func showDayEditor(dayKey: String) {}
+    func showTodayEditor() {}
 }
 
 @MainActor
@@ -12,36 +23,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     private var statusItemController: StatusItemController?
     private var analysisWindowController: AnalysisWindowController?
     private var settingsWindowController: SettingsWindowController?
+    private var dayEditWindowController: DayEditWindowController?
+    private var instanceLockFileDescriptor: Int32 = -1
 
-    private var store: AppStore { .shared }
+    private lazy var store: AppStore = .shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--self-check") {
-            let code = SelfCheck.run(store: store, actions: self)
+            // 自检一律使用隔离的临时数据目录，绝不读写用户真实的 state.json。
+            let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("work-time-recorder-selfcheck-\(UUID().uuidString)", isDirectory: true)
+            let isolatedStore = AppStore(fileStore: StateFileStore(directoryURL: tempDir))
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let code = SelfCheck.run(store: isolatedStore, actions: self)
             exit(code)
         }
 
         buildMainMenu()
-        store.start()
-        statusItemController = StatusItemController(store: store, actions: self)
-
         let isDemoPreview = CommandLine.arguments.contains("--demo")
         let isCelebratePreview = CommandLine.arguments.contains("--celebrate-demo")
+
         if isDemoPreview || isCelebratePreview {
-            DemoMode.apply(to: store)
+            // 演示与动画预览一律使用独立的内存/临时账本，不监听真实锁屏、不读写真实 state.json。
+            let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("work-time-recorder-demo-\(UUID().uuidString)", isDirectory: true)
+            store = AppStore(fileStore: StateFileStore(directoryURL: tempDir))
+            store.applyDemoState(DemoMode.makeState(calendar: store.calendar))
+        } else {
+            // 防止从 dist/ 与 /Applications 同时启动两个进程写同一个 state.json。
+            guard acquireSingleInstanceLock() else {
+                NSLog("[WorkTimeRecorder] 检测到已有实例在运行，本实例直接退出。")
+                NSApp.activate(ignoringOtherApps: true)
+                exit(0)
+            }
         }
+
+        store.start()
+        statusItemController = StatusItemController(store: store, actions: self)
         if isDemoPreview {
             showAnalysis()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 self?.statusItemController?.showPopoverForDemo()
             }
         }
 
         if isCelebratePreview {
-            // 只预览庆祝动画，不打卡、不写盘；8 小时 32 分钟用于效果展示。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: 8 * 3600 + 32 * 60)
             }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        releaseSingleInstanceLock()
+    }
+
+    private func lockFileURL() -> URL {
+        store.fileStore.directoryURL.appendingPathComponent("instance.lock")
+    }
+
+    private func acquireSingleInstanceLock() -> Bool {
+        let fd = open(lockFileURL().path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return true } // 无法创建锁文件时不阻止启动
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return false
+        }
+        instanceLockFileDescriptor = fd
+        return true
+    }
+
+    private func releaseSingleInstanceLock() {
+        if instanceLockFileDescriptor >= 0 {
+            flock(instanceLockFileDescriptor, LOCK_UN)
+            close(instanceLockFileDescriptor)
+            instanceLockFileDescriptor = -1
         }
     }
 
@@ -49,15 +105,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         false
     }
 
-    /// 点击 Dock 图标时的标准行为：没有可见窗口就打开工时分析。
+    /// 点击 Dock 图标：若正开着编辑窗口则置前，否则打开工时分析。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
+        if !flag || store.settings.showDockIcon {
             showAnalysis()
         }
         return true
     }
 
-    /// Dock 右键菜单：快速上下班打卡。
+    /// Dock 右键菜单：快速上下班打卡与常用入口。
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         DockMenu.make(store: store, target: self)
     }
@@ -70,6 +126,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         analysisWindowController?.showWindow(nil)
     }
 
+    @objc func showExport() {
+        showAnalysis()
+        analysisWindowController?.selectTab(2)
+    }
+
     @objc func showSettings() {
         NSApp.activate(ignoringOtherApps: true)
         if settingsWindowController == nil {
@@ -78,46 +139,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         settingsWindowController?.showWindow(nil)
     }
 
-    // MARK: - Dock 快捷动作
-
-    @objc func dockClockIn() {
-        store.clockIn()
+    func showDayEditor(dayKey: String) {
+        if dayEditWindowController == nil {
+            dayEditWindowController = DayEditWindowController(store: store, dayKey: dayKey)
+        } else {
+            dayEditWindowController?.edit(dayKey: dayKey)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        dayEditWindowController?.showWindow(nil)
     }
 
-    @objc func dockClockOut() {
-        store.clockOut()
+    @objc func showTodayEditor() {
+        showDayEditor(dayKey: store.todayKey)
     }
 
-    @objc func dockUndoClockOut() {
+    @objc func menuClockIn() {
+        if !store.isWorking {
+            store.clockIn(source: .manual)
+        }
+    }
+
+    @objc func menuClockOut() {
+        if store.isWorking {
+            store.clockOut(source: .manual)
+        }
+    }
+
+    @objc func menuUndoClockOut() {
         store.undoLastClockOut()
+    }
+
+    @objc func selectMenuBarStyle(_ sender: NSMenuItem) {
+        let style: MenuBarStyle = sender.tag == 1 ? .iconAndTime : .iconOnly
+        store.updateSettings { $0.menuBarStyle = style }
     }
 
     @objc func showAbout() {
         NSApp.orderFrontStandardAboutPanel(nil)
     }
 
-    // MARK: - 主菜单（常规应用需要）
+    // MARK: - 主菜单
 
     private func buildMainMenu() {
+        let appName = (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "工时记录"
         let mainMenu = NSMenu()
 
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "关于工时记录器", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "关于\(appName)", action: #selector(showAbout), keyEquivalent: "")
         appMenu.addItem(.separator())
         let settingsItem = appMenu.addItem(withTitle: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隐藏工时记录器", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "隐藏\(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出工时记录器", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出\(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
-        let editItem = NSMenuItem()
-        mainMenu.addItem(editItem)
+        let recordItem = NSMenuItem()
+        mainMenu.addItem(recordItem)
+        let recordMenu = NSMenu(title: "打卡")
+        recordItem.submenu = recordMenu
+        let clockInItem = recordMenu.addItem(withTitle: "上班打卡", action: #selector(menuClockIn), keyEquivalent: "b")
+        clockInItem.target = self
+        let clockOutItem = recordMenu.addItem(withTitle: "下班打卡", action: #selector(menuClockOut), keyEquivalent: "d")
+        clockOutItem.target = self
+        recordMenu.addItem(.separator())
+        let editItem = recordMenu.addItem(withTitle: "编辑今日打卡记录…", action: #selector(editTodayRecordMenu), keyEquivalent: "e")
+        editItem.target = self
+        let analysisItem = recordMenu.addItem(withTitle: "工时统计与分析…", action: #selector(showAnalysis), keyEquivalent: "a")
+        analysisItem.target = self
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
         let editMenu = NSMenu(title: "编辑")
-        editItem.submenu = editMenu
+        editMenuItem.submenu = editMenu
         editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
         editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
@@ -138,16 +235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
     }
-}
 
-extension AppDelegate: NSMenuItemValidation {
-    /// Dock 菜单项根据当前状态启用/禁用由构建时决定，这里做兜底校验。
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        switch menuItem.action {
-        case #selector(dockClockOut), #selector(dockUndoClockOut):
-            return true
-        default:
-            return true
-        }
+    @objc private func editTodayRecordMenu() {
+        showTodayEditor()
     }
 }

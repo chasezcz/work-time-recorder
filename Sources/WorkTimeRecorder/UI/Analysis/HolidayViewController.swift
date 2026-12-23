@@ -45,7 +45,7 @@ final class HolidayViewController: NSViewController {
         controls.addArrangedSubview(refreshButton)
 
         root.addSubview(controls)
-        contentStack.alignment = .width
+        contentStack.alignment = .leading
         let scrollView = ScrollContainer.make(
             content: contentStack,
             horizontalPadding: 20,
@@ -95,16 +95,16 @@ final class HolidayViewController: NSViewController {
         contentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let holidays = store.holidays(year: year)
         if holidays.isEmpty {
-            contentStack.addArrangedSubview(emptyState())
+            UI.fillWidth(emptyState(), in: contentStack)
             return
         }
 
         let groups = Dictionary(grouping: holidays) { String($0.date.prefix(7)) }
         for key in groups.keys.sorted() {
             let month = Int(key.suffix(2)).map { "\($0) 月" } ?? key
-            contentStack.addArrangedSubview(UI.label(month, font: Fonts.system(13, .semibold)))
+            UI.fillWidth(UI.label(month, font: Fonts.system(13, .semibold)), in: contentStack)
             for holiday in groups[key]!.sorted(by: { $0.date < $1.date }) {
-                contentStack.addArrangedSubview(makeHolidayRow(holiday))
+                UI.fillWidth(makeHolidayRow(holiday), in: contentStack)
             }
         }
     }
@@ -132,7 +132,7 @@ final class HolidayViewController: NSViewController {
         row.addArrangedSubview(UI.label(holiday.source, font: Fonts.system(10), color: .tertiaryLabelColor))
 
         let container = CardView(padding: 10, cornerRadius: 8, spacing: 0)
-        container.contentStack.addArrangedSubview(row)
+        UI.fillWidth(row, in: container.contentStack)
         return container
     }
 

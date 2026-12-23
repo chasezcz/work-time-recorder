@@ -82,26 +82,99 @@ enum SelfCheck {
                 &passes,
                 &failures
             )
-        } else {
-            failures.append("分析窗口未能创建")
-        }
-
-        // 3. 设置窗口
-        let settingsController = SettingsWindowController(store: store)
-        if let window = settingsController.window {
-            window.setFrame(NSRect(x: 0, y: 0, width: 620, height: 720), display: false)
-            window.contentView?.layoutSubtreeIfNeeded()
-            let size = window.contentView?.bounds.size ?? .zero
-            let switches = countViews(of: NSSwitch.self, in: window.contentView)
+            if let cards = findStackView(containing: StatCardView.self, in: window.contentView) {
+                let visible = cards.arrangedSubviews.filter { !$0.isHidden }
+                let widths = Set(visible.map { Int($0.frame.width.rounded()) })
+                record(
+                    cards.frame.width >= 850 && widths.count == 1,
+                    "统计汇总卡撑满内容宽度且等宽（\(Int(cards.frame.width))pt）",
+                    &passes,
+                    &failures
+                )
+            } else {
+                failures.append("未找到统计汇总卡")
+            }
+            let chartWidth = findFirst(of: BarChartView.self, in: window.contentView)?.frame.width ?? 0
             record(
-                size.width >= 560 && size.height >= 500 && switches >= 4,
-                "设置窗口布局 \(Int(size.width))×\(Int(size.height)) · 开关 \(switches) 个",
+                chartWidth >= 800,
+                "统计图表撑满卡片宽度（\(Int(chartWidth))pt）",
+                &passes,
+                &failures
+            )
+
+            // 切换标签不得改变窗口尺寸（回归：导出页曾因约束冲突把窗口挤窄到 460pt）
+            let sizeBeforeTabSwitch = window.frame.size
+            analysisController.selectTab(2)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let sizeAfterTabSwitch = window.frame.size
+            record(
+                abs(sizeAfterTabSwitch.width - sizeBeforeTabSwitch.width) < 1,
+                "切换到「导出」标签后窗口宽度保持不变（\(Int(sizeAfterTabSwitch.width))pt）",
+                &passes,
+                &failures
+            )
+            analysisController.selectTab(1)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let holidayCard = findFirst(of: CardView.self, in: window.contentView)
+            analysisController.selectTab(0)
+            record(
+                sizeAfterTabSwitch.width >= 900,
+                "三个标签切换后内容宽度保持撑满（节假日卡片宽度 \(Int(holidayCard?.frame.width ?? 0))pt）",
                 &passes,
                 &failures
             )
         } else {
+            failures.append("分析窗口未能创建")
+        }
+
+        // 3. 设置窗口（3 个分页 + 通用页开关）
+        let settingsController = SettingsWindowController(store: store)
+        if let window = settingsController.window {
+            window.setFrame(NSRect(x: 0, y: 0, width: 640, height: 700), display: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let size = window.contentView?.bounds.size ?? .zero
+            let switches = countViews(of: NSSwitch.self, in: window.contentView)
+            record(
+                size.width >= 580 && size.height >= 500 && switches >= 3,
+                "设置窗口布局 \(Int(size.width))×\(Int(size.height)) · 当前页开关 \(switches) 个",
+                &passes,
+                &failures
+            )
+            let tabs = countViews(of: NSSegmentedControl.self, in: window.contentView)
+            record(tabs >= 2, "设置窗口顶部含分组标签与状态栏显示方式切换（\(tabs) 个分段控件）", &passes, &failures)
+        } else {
             failures.append("设置窗口未能创建")
         }
+
+        // 3b. 打卡记录编辑/补录窗口
+        let editor = DayEditWindowController(store: store, dayKey: store.todayKey)
+        if let window = editor.window, let content = window.contentView {
+            window.setFrame(NSRect(x: 0, y: 0, width: 600, height: 520), display: false)
+            content.layoutSubtreeIfNeeded()
+            record(
+                content.bounds.width >= 560 && countViews(of: CardView.self, in: content) >= 1,
+                "打卡记录编辑窗口构建与布局正常（\(Int(content.bounds.width))×\(Int(content.bounds.height))）",
+                &passes,
+                &failures
+            )
+            window.close()
+        } else {
+            failures.append("打卡记录编辑窗口未能创建")
+        }
+
+        // 3c. 状态栏显示方式与右键菜单
+        let originalShowTime = store.settings.showTimeInMenuBar
+        store.updateSettings { $0.menuBarStyle = .iconAndTime }
+        record(store.menuBarText == DurationFormat.menuBar(store.todayWorkedSeconds) && !store.menuBarText.isEmpty, "状态栏「图标 + 时间」模式输出固定格式时间（\(store.menuBarText)）", &passes, &failures)
+        store.updateSettings { $0.menuBarStyle = .iconOnly }
+        record(store.menuBarText.isEmpty && !store.settings.showTimeInMenuBar, "状态栏「仅图标」模式隐藏文字时间", &passes, &failures)
+        store.updateSettings { $0.showTimeInMenuBar = originalShowTime }
+
+        let quickMenu = QuickActionsMenu.make(store: store, target: actions as AnyObject)
+        let hasClockAction = quickMenu.items.contains { $0.action == #selector(AppDelegate.menuClockIn) || $0.action == #selector(AppDelegate.menuClockOut) }
+        let hasEditorAction = quickMenu.items.contains { $0.action == #selector(AppDelegate.showTodayEditor) }
+        let hasStyleSubmenu = quickMenu.items.contains { $0.submenu?.items.contains { $0.action == #selector(AppDelegate.selectMenuBarStyle(_:)) } == true }
+        record(hasClockAction && hasEditorAction && hasStyleSubmenu, "状态栏右键快捷菜单包含打卡、编辑补录与显示方式切换", &passes, &failures)
 
         // 4. 下班烟花庆祝视图可构建
         let celebrationView = ClockOutCelebrationPresenter.makeContentView(workedSeconds: 8.5 * 3600)
@@ -191,6 +264,8 @@ enum SelfCheck {
         record(dockMenu.items.count >= 4, "Dock 右键菜单可构建（\(dockMenu.items.count) 项）", &passes, &failures)
 
         // 11. 演示模式不得写盘（回归：演示数据曾经被异步落盘污染真实数据）
+        // 先往自检临时文件里写入基线数据，确保 beforeDemo 非 nil，测试确实在验证“已有文件不被覆盖”。
+        try? store.fileStore.save(store.state)
         let beforeDemo = try? Data(contentsOf: store.fileStore.fileURL)
         store.applyDemoState(DemoMode.makeState(calendar: store.calendar))
         store.tick()
@@ -202,8 +277,8 @@ enum SelfCheck {
         var lunchLedger = WorkTimeLedger()
         if let start = lunchCalendar.date(bySettingHour: 9, minute: 0, second: 0, of: Date()),
            let end = lunchCalendar.date(bySettingHour: 18, minute: 0, second: 0, of: Date()) {
-            try? lunchLedger.clockIn(at: start, source: .manual, calendar: lunchCalendar)
-            try? lunchLedger.clockOut(at: end, source: .manual, calendar: lunchCalendar)
+            _ = try? lunchLedger.clockIn(at: start, source: .manual, calendar: lunchCalendar)
+            _ = try? lunchLedger.clockOut(at: end, source: .manual, calendar: lunchCalendar)
             let net = WorkTimeCalculator.workedSeconds(
                 ledger: lunchLedger,
                 dayKey: AppCalendar.dayKey(for: start, calendar: lunchCalendar),
@@ -229,6 +304,21 @@ enum SelfCheck {
             &passes,
             &failures
         )
+
+        // 14. 长时间离席补下班：按锁屏时刻而非解锁时刻记录下班
+        do {
+            var awayLedger = WorkTimeLedger()
+            let lockCalendar = AppCalendar.calendar(timeZone: AppTimeZone.beijing)
+            let dayBase = lockCalendar.startOfDay(for: Date())
+            let morning = lockCalendar.date(bySettingHour: 9, minute: 0, second: 0, of: dayBase) ?? Date()
+            let lockDate = lockCalendar.date(bySettingHour: 18, minute: 10, second: 0, of: dayBase) ?? Date()
+            let unlockDate = lockCalendar.date(bySettingHour: 23, minute: 20, second: 0, of: dayBase) ?? Date()
+            try awayLedger.clockIn(at: morning, source: .autoUnlock, calendar: lockCalendar)
+            let outcome = AutoClockPolicy.lockAwayClockOut(lockStartedAt: lockDate, unlockedAt: unlockDate, ledger: awayLedger, settings: Settings(), calendar: lockCalendar)
+            record(outcome?.end == lockDate && outcome?.source == .autoLockAway, "早退锁屏后晚上回来按锁屏时刻补下班（不算睡眠时间）", &passes, &failures)
+        } catch {
+            failures.append("离席补下班自检异常：\(error.localizedDescription)")
+        }
 
         for line in passes { print("  ✅ \(line)") }
         for line in failures { print("  ❌ \(line)") }

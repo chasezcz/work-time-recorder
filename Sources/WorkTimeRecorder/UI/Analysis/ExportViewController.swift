@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import UniformTypeIdentifiers
 import WorkTimeCore
 
@@ -7,6 +8,7 @@ import WorkTimeCore
 final class ExportViewController: NSViewController {
     private let store: AppStore
     private var preset: ExportPreset = .thisMonth
+    private var cancellable: AnyCancellable?
 
     private lazy var presetControl: NSSegmentedControl = {
         let control = NSSegmentedControl(
@@ -54,9 +56,12 @@ final class ExportViewController: NSViewController {
     override func loadView() {
         let root = NSView()
         let header = UI.verticalStack(spacing: 8)
-        header.addArrangedSubview(UI.label("导出范围", font: Fonts.system(14, .semibold)))
-        header.addArrangedSubview(presetControl)
+        UI.fillWidth(UI.label("导出范围", font: Fonts.system(14, .semibold)), in: header)
+        let presetRow = UI.horizontalStack(spacing: 8, alignment: .centerY)
+        presetRow.addArrangedSubview(presetControl)
+        presetRow.addArrangedSubview(UI.flexibleSpace())
         presetControl.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        UI.fillWidth(presetRow, in: header)
 
         let cards = UI.horizontalStack(spacing: 12, alignment: .top)
         cards.distribution = .fillEqually
@@ -65,29 +70,39 @@ final class ExportViewController: NSViewController {
         cards.addArrangedSubview(hoursCard)
 
         let buttons = UI.horizontalStack(spacing: 10, alignment: .centerY)
-        detailButton.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        summaryButton.widthAnchor.constraint(equalToConstant: 220).isActive = true
         buttons.addArrangedSubview(detailButton)
         buttons.addArrangedSubview(summaryButton)
+        buttons.addArrangedSubview(UI.flexibleSpace())
 
-        let content = UI.verticalStack(spacing: 18)
-        content.alignment = .leading
-        content.addArrangedSubview(header)
-        content.addArrangedSubview(cards)
-        content.addArrangedSubview(buttons)
-        content.addArrangedSubview(messageLabel)
-        content.addArrangedSubview(hintLabel)
+        let content = UI.verticalStack(spacing: 20, alignment: .leading)
+        UI.fillWidth(header, in: content)
+        UI.fillWidth(cards, in: content)
+        UI.fillWidth(buttons, in: content)
+        UI.fillWidth(messageLabel, in: content)
+        UI.fillWidth(hintLabel, in: content)
+        content.addArrangedSubview(UI.verticalSpacer())
 
         root.addSubview(content)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
-            cards.widthAnchor.constraint(equalTo: content.widthAnchor),
-            hintLabel.widthAnchor.constraint(equalTo: content.widthAnchor)
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20)
         ])
 
         view = root
+        refresh()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        cancellable = store.observe { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    func refreshIfNeeded() {
+        guard isViewLoaded else { return }
         refresh()
     }
 

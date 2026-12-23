@@ -25,12 +25,16 @@ final class AppStore: ObservableObject {
     @Published private(set) var now: Date = Date()
     @Published private(set) var holidayState: HolidayState = .idle
     @Published private(set) var lastEvent: LastEvent?
+    /// 启动时检测到文件损坏并自动恢复备份的提示。
+    @Published private(set) var dataRecoveryMessage: String?
 
     let fileStore: StateFileStore
     private let holidayService: HolidayService
     private let screenMonitor: ScreenLockMonitor
     private var tickTimer: Timer?
     private var isStarted = false
+    private var isLoadingHolidays = false
+    private var holidayFailureBackoffUntil: Date?
     /// 演示模式下禁止写盘，避免演示数据污染真实记录。
     private(set) var isDemoMode = false
 
@@ -48,6 +52,9 @@ final class AppStore: ObservableObject {
         self.holidayService = holidayService
         self.screenMonitor = screenMonitor
         self.state = fileStore.load()
+        if let backup = fileStore.lastCorruptBackupURL {
+            self.dataRecoveryMessage = "数据文件曾损坏，已备份到 \(backup.lastPathComponent) 后重新启动，可在设置中查看备份。"
+        }
     }
 
     // MARK: - 生命周期
@@ -57,26 +64,40 @@ final class AppStore: ObservableObject {
         isStarted = true
 
         applyActivationPolicy()
-        NotificationService.shared.requestAuthorizationIfNeeded()
+        if isDemoMode { return }
 
-        screenMonitor.onUnlock = { [weak self] in
-            Task { @MainActor in self?.handleBecameActive() }
+        NotificationService.shared.requestAuthorizationIfNeeded()
+        screenMonitor.onUnlock = { [weak self] unlockedAt, lockedAt in
+            Task { @MainActor in self?.handleBecameActive(unlockedAt: unlockedAt, lockedAt: lockedAt) }
         }
-        screenMonitor.onLock = { [weak self] in
-            Task { @MainActor in self?.handleScreenLocked() }
+        screenMonitor.onLock = { [weak self] lockedAt in
+            Task { @MainActor in self?.handleScreenLocked(at: lockedAt) }
         }
         screenMonitor.start()
 
         startTicking()
         tick()
 
-        // 每次启动都尝试刷新节假日，失败时继续使用本地缓存。
-        let year = calendar.component(.year, from: now)
-        Task { await refreshHolidays(years: [year, year + 1]) }
+        // 启动安全修复：修正旧版本跨天收口 Bug 导致的跨天超界结束时间（先自动备份，不改其他字段）。
+        var startupLedger = state.ledger
+        let repairedCount = startupLedger.repairAutoRolloverOverruns(calendar: calendar)
+        if repairedCount > 0 {
+            fileStore.backupExistingState(label: "before-rollover-repair")
+            state.ledger = startupLedger
+            setLastEvent("已自动修正 \(repairedCount) 条历史跨天收口记录（原数据已备份）")
+            persist()
+        }
+        // 启动时若仍有历史未结束的片段，收口到它自己所属那一天的次日 0 点（不自动续到今天，避免开机虚增工时）。
+        reconcileCrossDaySession(at: Date())
+
+        // 启动时刷新缺失或过期的节假日缓存，失败时有本地缓存与冷却兜底。
+        Task { [weak self] in
+            await self?.refreshMissingOrStaleHolidays()
+        }
     }
 
     private func startTicking() {
-        let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -85,7 +106,7 @@ final class AppStore: ObservableObject {
 
     func tick() {
         now = Date()
-        reconcileCrossDaySession(at: now)
+        reconcileActiveSessionOnTick(at: now, lockStartedAt: screenMonitor.lockedAt)
         checkTargetReminder()
     }
 
@@ -98,6 +119,23 @@ final class AppStore: ObservableObject {
 
     /// “今天”的时间轴窗口：从自动上班时间门槛（默认 04:00）直到次日同一时刻。
     var todayWorkdayWindow: DateInterval {
+        workdayWindow(forDayKey: todayKey)
+    }
+
+    /// 指定自然日（按 dayKey 对应日期 00:00）对应的“工作日时间轴窗口”：startHour 起 24 小时。
+    func workdayWindow(forDayKey key: String) -> DateInterval {
+        guard let dayDate = AppCalendar.date(fromDayKey: key, calendar: calendar) else {
+            return todayWorkdayWindowFallback
+        }
+        return AppCalendar.dayWindow(
+            anchoredOn: dayDate,
+            startHour: state.settings.autoClockInHour,
+            startMinute: state.settings.autoClockInMinute,
+            calendar: calendar
+        )
+    }
+
+    private var todayWorkdayWindowFallback: DateInterval {
         AppCalendar.dayWindow(
             anchoredOn: now,
             startHour: state.settings.autoClockInHour,
@@ -108,19 +146,26 @@ final class AppStore: ObservableObject {
 
     /// 时间轴窗口文字，例如 `04:00 → 次日 04:00`。
     var workdayWindowText: String {
+        workdayWindowText(for: todayWorkdayWindow)
+    }
+
+    func workdayWindowText(for window: DateInterval) -> String {
         let formatter = AppCalendar.formatter("HH:mm", calendar: calendar)
-        return "\(formatter.string(from: todayWorkdayWindow.start)) → 次日 \(formatter.string(from: todayWorkdayWindow.end))"
+        return "\(formatter.string(from: window.start)) → 次日 \(formatter.string(from: window.end))"
     }
 
     var activeEntry: (dateKey: String, session: WorkSession)? { state.ledger.activeEntry() }
 
     var isWorking: Bool { state.ledger.isWorking }
 
-    var canUndoClockOut: Bool { state.ledger.canUndoClockOut() }
+    var canUndoClockOut: Bool {
+        state.ledger.canUndoClockOut(onDayKey: todayKey, now: now, calendar: calendar)
+    }
 
     var todayWorkedSeconds: TimeInterval {
-        AutoClockPolicy.workedSecondsToday(
+        WorkTimeCalculator.workedSeconds(
             ledger: state.ledger,
+            dayKey: todayKey,
             now: now,
             settings: state.settings,
             calendar: calendar
@@ -140,7 +185,11 @@ final class AppStore: ObservableObject {
     }
 
     var todayTargetSeconds: TimeInterval {
-        state.ledger.targetSeconds(forDayKey: todayKey, settings: state.settings)
+        // 休息日与周期统计保持同一口径：未手动指定当天目标时目标为 0（不显示“未达标”）。
+        if state.ledger.day(todayKey).targetSecondsOverride != nil {
+            return state.ledger.targetSeconds(forDayKey: todayKey, settings: state.settings)
+        }
+        return todayIsOffDay ? 0 : state.settings.dailyTargetSeconds
     }
 
     var todayProgress: Double {
@@ -179,17 +228,21 @@ final class AppStore: ObservableObject {
 
     var statusSubtitle: String {
         if isWorking {
-            return todayTargetSeconds > 0 && remainingSeconds > 0
+            guard todayTargetSeconds > 0 else { return "今日无工时目标，按实际情况记录" }
+            return remainingSeconds > 0
                 ? "距离目标还差 \(DurationFormat.text(remainingSeconds))"
-                : "今日目标已完成"
+                : "今日目标已完成，超额 \(DurationFormat.text(todayWorkedSeconds - todayTargetSeconds))"
         }
         if hasTodayRecords {
+            if todayTargetSeconds > 0 && todayWorkedSeconds < todayTargetSeconds {
+                return "今日累计 \(DurationFormat.text(todayWorkedSeconds))（还差 \(DurationFormat.text(remainingSeconds))）"
+            }
             return "今日累计 \(DurationFormat.text(todayWorkedSeconds))"
         }
         if todayIsOffDay {
-            return "今天休息，也可以手动打卡"
+            return todayHoliday.map { "\($0.name) · 今天休息，加班可手动打卡" } ?? "周末休息，加班可手动打卡"
         }
-        return "等待上班打卡"
+        return "等待上班打卡（解锁会自动打卡）"
     }
 
     var dayTitle: String {
@@ -198,9 +251,10 @@ final class AppStore: ObservableObject {
         return "\(day) \(weekday)"
     }
 
+    /// 状态栏右侧文字（仅在 `showTimeInMenuBar == true` 时显示），固定 `0h05m` 结构避免宽度跳动。
     var menuBarText: String {
-        guard settings.showTimeInMenuBar, hasTodayRecords || isWorking else { return "" }
-        return DurationFormat.compact(todayWorkedSeconds)
+        guard settings.showTimeInMenuBar else { return "" }
+        return DurationFormat.menuBar(todayWorkedSeconds)
     }
 
     var dataFileURL: URL { fileStore.fileURL }
@@ -210,15 +264,20 @@ final class AppStore: ObservableObject {
         return state.holidayIndex(countryCode: state.settings.holidayCountryCode, years: [year - 1, year, year + 1])
     }
 
+    func holidaysDictionary(for interval: DateInterval) -> [String: HolidayDay] {
+        holidayIndex(for: interval)
+    }
+
     // MARK: - 打卡动作
 
     func clockIn(source: ClockSource = .manual) {
         let date = Date()
+        now = date
         var ledger = state.ledger
         do {
             try ledger.clockIn(at: date, source: source, calendar: calendar)
             state.ledger = ledger
-            setLastEvent(source == .manual ? "已打上班卡 \(Self.timeText(date))" : "已自动记录上班 \(Self.timeText(date))")
+            setLastEvent(source == .manual ? "已打上班卡 \(Self.timeText(date, timeZone: timeZone))" : "已自动记录上班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             tick()
         } catch {
@@ -228,14 +287,15 @@ final class AppStore: ObservableObject {
 
     func clockOut(source: ClockSource = .manual) {
         let date = Date()
+        now = date
         var ledger = state.ledger
         do {
             try ledger.clockOut(at: date, source: source, calendar: calendar)
             state.ledger = ledger
-            setLastEvent(source == .manual ? "已打下班卡 \(Self.timeText(date))" : "已自动记录下班 \(Self.timeText(date))")
+            setLastEvent(source == .manual ? "已打下班卡 \(Self.timeText(date, timeZone: timeZone))" : "已自动记录下班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             tick()
-            if state.settings.showClockOutCelebration {
+            if source == .manual && state.settings.showClockOutCelebration {
                 ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: todayWorkedSeconds)
             }
         } catch {
@@ -246,8 +306,9 @@ final class AppStore: ObservableObject {
     /// 撤回最近一次下班打卡，用于“回来加班”。
     func undoLastClockOut() {
         var ledger = state.ledger
+        let date = Date()
         do {
-            try ledger.undoLastClockOut()
+            _ = try ledger.undoLastClockOut(onDayKey: todayKey, now: date, calendar: calendar)
             state.ledger = ledger
             setLastEvent("已撤销下班，恢复上班中")
             persist()
@@ -259,33 +320,66 @@ final class AppStore: ObservableObject {
 
     // MARK: - 自动打卡
 
-    /// 解锁或唤醒后：当天还没打过卡、且已过时间门槛，则自动开始上班。
-    private func handleBecameActive() {
-        let date = Date()
+    /// 解锁或唤醒后：
+    /// 1. 若之前锁屏期间正在上班且满足“离席下班”条件，按锁屏时刻补下班（不把睡眠/通勤算成工时）；
+    /// 2. 若当天还没打过卡，或刚才那段是“自动下班/离席下班”且现在已过门槛并再次解锁，则自动开始新一段上班。
+    private func handleBecameActive(unlockedAt: Date = Date(), lockedAt: Date? = nil) {
+        let date = unlockedAt
         now = date
+
+        var ledger = state.ledger
+        var changed = false
+
+        // 先处理本次锁屏对应的补下班（用真实锁屏时刻作为下班点），再做跨天兜底收口。
+        if let lockedAt,
+           let outcome = AutoClockPolicy.lockAwayClockOut(
+               lockStartedAt: lockedAt,
+               unlockedAt: date,
+               ledger: ledger,
+               settings: state.settings,
+               calendar: calendar
+           ) {
+            do {
+                try ledger.clockOut(at: outcome.end, source: outcome.source, calendar: calendar)
+                state.ledger = ledger
+                changed = true
+                let label = outcome.source == .autoLock ? "锁屏时已达目标自动下班" : "长时间离席按锁屏时间补下班"
+                setLastEvent("\(label) \(Self.timeText(outcome.end, timeZone: timeZone))")
+            } catch {
+                NSLog("[WorkTimeRecorder] 离席补下班失败：%@", String(describing: error))
+            }
+        }
+
+        // 仍未结束的跨天片段（如跨天处理未命中时）收口到它所属那一天的次日 00:00。
         reconcileCrossDaySession(at: date)
 
-        guard AutoClockPolicy.shouldAutoClockIn(
+        let dayInterval = AppCalendar.dayInterval(forDayKey: todayKey, calendar: calendar)
+            ?? DateInterval(start: date, duration: 86400)
+        let holidays = holidayIndex(for: dayInterval)
+        if AutoClockPolicy.shouldAutoClockIn(
             settings: state.settings,
             ledger: state.ledger,
             now: date,
+            holidays: holidays,
+            allowAfterAutomaticClockOut: true,
             calendar: calendar
-        ) else { return }
-
-        var ledger = state.ledger
-        do {
-            try ledger.clockIn(at: date, source: .autoUnlock, calendar: calendar)
-            state.ledger = ledger
-            setLastEvent("已自动记录上班 \(Self.timeText(date))（首次解锁）")
-            persist()
-        } catch {
-            NSLog("[WorkTimeRecorder] 自动上班失败：%@", String(describing: error))
+        ) {
+            var latest = state.ledger
+            do {
+                try latest.clockIn(at: date, source: .autoUnlock, calendar: calendar)
+                state.ledger = latest
+                setLastEvent("已自动记录上班 \(Self.timeText(date, timeZone: timeZone))（解锁）")
+                changed = true
+            } catch {
+                NSLog("[WorkTimeRecorder] 自动上班失败：%@", String(describing: error))
+            }
         }
+        if changed { persist() }
+        tick()
     }
 
-    /// 锁屏或休眠后：工时已达标则自动记录下班。
-    private func handleScreenLocked() {
-        let date = Date()
+    /// 锁屏或休眠瞬间：若已达标立即按锁屏时间记录下班；否则等待解锁时根据离席时长决定是否补下班。
+    private func handleScreenLocked(at date: Date = Date()) {
         now = date
         reconcileCrossDaySession(at: date)
 
@@ -300,7 +394,7 @@ final class AppStore: ObservableObject {
         do {
             try ledger.clockOut(at: date, source: .autoLock, calendar: calendar)
             state.ledger = ledger
-            setLastEvent("工时已达标，锁屏自动记录下班 \(Self.timeText(date))")
+            setLastEvent("工时已达标，锁屏自动记录下班 \(Self.timeText(date, timeZone: timeZone))")
             persist()
             NotificationService.shared.notify(
                 title: "已自动记录下班",
@@ -315,17 +409,62 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 新的一天开始后，把前一天尚未结束的打卡收口到 0 点，避免工时串到后一天。
-    private func reconcileCrossDaySession(at date: Date) {
+    /// 定时心跳收口：锁屏时按离席规则立即在锁屏时刻下班；通宵未锁屏跨过午夜时自动切分续段。
+    private func reconcileActiveSessionOnTick(at date: Date, lockStartedAt: Date?) {
+        switch AutoClockPolicy.reconcileOnTick(
+            ledger: state.ledger,
+            now: date,
+            lockStartedAt: lockStartedAt,
+            settings: state.settings,
+            calendar: calendar
+        ) {
+        case .none:
+            return
+        case .closeAt(let end, let source):
+            var ledger = state.ledger
+            do {
+                try ledger.clockOut(at: end, source: source, calendar: calendar)
+                state.ledger = ledger
+                if source == .autoLockAway {
+                    setLastEvent("长时间离席自动记录下班 \(Self.timeText(end, timeZone: timeZone))（按锁屏时刻）")
+                    if !isDemoMode {
+                        NotificationService.shared.notify(
+                        title: "已按离席时间自动记录下班",
+                        body: "检测到你已离开电脑较久，已把下班时间记为锁屏时刻 \(Self.timeText(end, timeZone: timeZone))。若已回来工作，可在面板点击“撤销下班”。",
+                        identifier: "lock-away-clock-out-\(todayKey)"
+                    )
+                    }
+                } else {
+                    setLastEvent("已自动记录下班 \(Self.timeText(end, timeZone: timeZone))")
+                }
+                persist()
+            } catch {
+                NSLog("[WorkTimeRecorder] 定时收口下班失败：%@", String(describing: error))
+            }
+        case .continueAcrossMidnight:
+            var ledger = state.ledger
+            if ledger.rolloverActiveSessionContinuingIntoNewDay(at: date, calendar: calendar) != nil {
+                state.ledger = ledger
+                setLastEvent("已跨零点：昨天的打卡记至 24:00，今天从 00:00 继续计时")
+                persist()
+            }
+        }
+    }
+
+    /// 启动/解锁时的兜底收口：把仍属于过去自然日的未结束片段收口到其自身那天的次日 00:00，不续到今天。
+    @discardableResult
+    private func reconcileCrossDaySession(at date: Date) -> String? {
         var ledger = state.ledger
-        guard let closedKey = ledger.closeCrossDayActiveSession(at: date, calendar: calendar) else { return }
+        guard let closedKey = ledger.closeCrossDayActiveSession(at: date, calendar: calendar) else { return nil }
         state.ledger = ledger
-        setLastEvent("已自动收口 \(closedKey) 的跨天打卡")
+        setLastEvent("已自动收口 \(closedKey) 的跨天打卡（记至当天 24:00）")
         persist()
+        return closedKey
     }
 
     /// 工时达标时发一次系统通知。
     private func checkTargetReminder() {
+        guard !isDemoMode else { return }
         guard AutoClockPolicy.shouldNotifyTargetReached(
             settings: state.settings,
             ledger: state.ledger,
@@ -340,9 +479,34 @@ final class AppStore: ObservableObject {
 
         NotificationService.shared.notify(
             title: "工时目标已完成 🎉",
-            body: "今天已工作 \(DurationFormat.text(todayWorkedSeconds))，可以下班啦。锁屏后会自动记录下班时间。",
+            body: "今天已工作 \(DurationFormat.text(todayWorkedSeconds))，可以下班啦。",
             identifier: "target-reached-\(todayKey)"
         )
+    }
+
+    // MARK: - 记录编辑与补录
+
+    /// 保存某一天的打卡片段（补录、改上下班时间、删除、改进行中）。
+    /// 保存前自动备份现有数据文件，写入失败不会破坏原文件。
+    @discardableResult
+    func saveDaySessions(_ sessions: [WorkSession], forDayKey key: String) -> Result<Void, Error> {
+        var ledger = state.ledger
+        do {
+            try ledger.replaceDaySessions(ofDayKey: key, sessions: sessions, todayKey: todayKey, calendar: calendar)
+            fileStore.backupExistingState(label: "before-edit-\(key)")
+            var nextLedger = ledger
+            if sessions.isEmpty, nextLedger.day(key).targetSecondsOverride == nil {
+                nextLedger.removeDay(key)
+            }
+            state.ledger = nextLedger
+            let count = sessions.count
+            setLastEvent(count == 0 ? "已清空 \(key) 的打卡记录（已备份原数据）" : "已保存 \(key) 的 \(count) 段打卡记录")
+            persist()
+            tick()
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
     }
 
     // MARK: - 设置
@@ -372,6 +536,7 @@ final class AppStore: ObservableObject {
             setLastEvent("修正失败：新的时间需要早于下班时间，且在同一天内")
             return false
         }
+        fileStore.backupExistingState(label: "before-edit-\(key)")
         state.ledger = ledger
         let label = AppCalendar.formatter("HH:mm", calendar: calendar).string(from: date)
         setLastEvent("已把 \(AppCalendar.dayLabel(date, calendar: calendar)) 的首次打卡修正为 \(label)")
@@ -385,19 +550,24 @@ final class AppStore: ObservableObject {
     }
 
     func setTodayTarget(hours: Double?) {
+        setTarget(hours: hours, forDayKey: todayKey)
+    }
+
+    func setTarget(hours: Double?, forDayKey key: String) {
         var ledger = state.ledger
-        ledger.setTargetOverride(hours.map { max(0.5, min($0, 24)) * 3600 }, dayKey: todayKey)
+        ledger.setTargetOverride(hours.map { max(0.5, min($0, 24)) * 3600 }, dayKey: key)
         state.ledger = ledger
         persist()
         tick()
     }
 
     func resetAllData() {
+        fileStore.backupExistingState(label: "before-clear")
         var ledger = WorkTimeLedger()
         ledger.removeAll()
         state.ledger = ledger
         persist()
-        setLastEvent("已清空全部打卡数据")
+        setLastEvent("已清空全部打卡数据（清空前已自动备份）")
         tick()
     }
 
@@ -423,10 +593,44 @@ final class AppStore: ObservableObject {
     }
 
     /// 拉取指定年份的节假日并写入缓存；不传年份时刷新今年与明年。
+    /// 手动触发时忽略退避冷却，但同一时间只允许一个刷新任务在跑。
     func refreshHolidays(years: [Int]? = nil) async {
+        await performHolidayRefresh(years: years ?? currentAndNextYears(), respectBackoff: false)
+    }
+
+    /// 启动时只拉取“本地缓存缺失或超过 24 小时未更新”的年份；失败进入 1 小时退避，不反复重试拖慢启动。
+    func refreshMissingOrStaleHolidays() async {
+        guard let interval = currentYearInterval() else { return }
+        let years = yearsSpanned(by: interval)
+        let staleYears = years.filter { year in
+            let key = HolidayDay.cacheKey(countryCode: settings.holidayCountryCode, year: year)
+            let days = state.holidays[key] ?? []
+            let last = state.lastHolidayRefresh[key] ?? .distantPast
+            return days.isEmpty || Date().timeIntervalSince(last) > 24 * 3600
+        }
+        guard !staleYears.isEmpty else { return }
+        await performHolidayRefresh(years: staleYears, respectBackoff: true)
+    }
+
+    private func currentAndNextYears() -> [Int] {
+        let year = calendar.component(.year, from: Date())
+        return [year, year + 1]
+    }
+
+    private func currentYearInterval() -> DateInterval? {
+        AppCalendar.interval(for: .year, containing: Date(), calendar: calendar)
+    }
+
+    private func performHolidayRefresh(years: [Int], respectBackoff: Bool) async {
+        guard !isLoadingHolidays else { return }
+        if respectBackoff, let until = holidayFailureBackoffUntil, Date() < until {
+            return
+        }
+        isLoadingHolidays = true
+        defer { isLoadingHolidays = false }
+
         let countryCode = settings.holidayCountryCode
-        let currentYear = calendar.component(.year, from: Date())
-        let targetYears = (years ?? [currentYear, currentYear + 1]).sorted()
+        let targetYears = Array(Set(years)).sorted()
         holidayState = .loading
 
         var successCount = 0
@@ -447,19 +651,20 @@ final class AppStore: ObservableObject {
         }
 
         if successCount > 0 {
+            holidayFailureBackoffUntil = nil
             persist()
             holidayState = .updated(Date())
         } else {
+            holidayFailureBackoffUntil = Date().addingTimeInterval(3600)
             holidayState = .failed(errors.joined(separator: "；"))
         }
     }
 
     /// 缓存缺失时才拉取（供分析窗口按年份懒加载）。
     func ensureHolidaysLoaded(forInterval interval: DateInterval) {
-        let years = yearsSpanned(by: interval)
-        let missing = years.filter { holidays(year: $0).isEmpty }
+        let missing = yearsSpanned(by: interval).filter { holidays(year: $0).isEmpty }
         guard !missing.isEmpty else { return }
-        Task { await refreshHolidays(years: missing) }
+        Task { await performHolidayRefresh(years: missing, respectBackoff: true) }
     }
 
     func yearsSpanned(by interval: DateInterval) -> [Int] {
@@ -518,11 +723,18 @@ final class AppStore: ObservableObject {
         )
     }
 
+    /// 导出预览：按与统计一致的“自然日 + 净工时（扣午休）”口径汇总。
     func exportPreview(preset: ExportPreset) -> (days: Int, sessions: Int, workedSeconds: TimeInterval) {
         let interval = exportInterval(for: preset)
-        let sessions = state.ledger.sessions(in: interval, now: now)
-        let worked = sessions.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }
-        let dayKeys = Set(sessions.map { AppCalendar.dayKey(for: $0.start, calendar: calendar) })
+        let sessions = state.ledger.sessions(in: interval, now: now, calendar: calendar)
+        let worked = WorkTimeCalculator.workedSeconds(
+            ledger: state.ledger,
+            in: interval,
+            now: now,
+            settings: state.settings,
+            calendar: calendar
+        )
+        let dayKeys = Set(sessions.map(\.dateKey))
         return (dayKeys.count, sessions.count, worked)
     }
 
@@ -548,8 +760,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private static func timeText(_ date: Date) -> String {
-        let formatter = AppCalendar.formatter("HH:mm")
-        return formatter.string(from: date)
+    private static func timeText(_ date: Date, timeZone: TimeZone) -> String {
+        AppCalendar.formatter("HH:mm", calendar: AppCalendar.calendar(timeZone: timeZone)).string(from: date)
     }
 }

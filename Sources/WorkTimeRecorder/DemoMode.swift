@@ -20,7 +20,7 @@ enum DemoMode {
 
         // 今天：09:12 自动解锁上班，仍在进行中
         if let start = at(0, 9, 12) {
-            try? ledger.clockIn(at: start, source: .autoUnlock, calendar: calendar)
+            _ = try? ledger.clockIn(at: start, source: .autoUnlock, calendar: calendar)
         }
 
         // 最近几天：不同长度的完整打卡记录，用于周/月图表
@@ -34,8 +34,8 @@ enum DemoMode {
         for item in history {
             guard let start = at(item.daysAgo, item.start.0, item.start.1),
                   let end = at(item.daysAgo, item.end.0, item.end.1) else { continue }
-            try? ledger.clockIn(at: start, source: .autoUnlock, calendar: calendar)
-            try? ledger.clockOut(at: end, source: .autoLock, calendar: calendar)
+            _ = try? ledger.clockIn(at: start, source: .autoUnlock, calendar: calendar)
+            _ = try? ledger.clockOut(at: end, source: .autoLock, calendar: calendar)
         }
 
         state.ledger = ledger

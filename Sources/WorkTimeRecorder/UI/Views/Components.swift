@@ -11,8 +11,10 @@ final class CardView: NSView {
     init(padding: CGFloat = Metrics.cardPadding, cornerRadius: CGFloat = Metrics.cornerRadius, spacing: CGFloat = 8) {
         self.padding = padding
         self.cornerRadius = cornerRadius
-        self.contentStack = UI.verticalStack(spacing: spacing)
+        self.contentStack = UI.verticalStack(spacing: spacing, alignment: .leading)
         super.init(frame: .zero)
+        setContentHuggingPriority(.defaultHigh + 2, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentStack)
@@ -61,6 +63,7 @@ final class StatusPillView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .vertical)
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
@@ -97,6 +100,7 @@ final class InfoRowView: NSView {
         valueLabel = UI.label(value, font: valueFont, alignment: .right)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .vertical)
         let stack = UI.horizontalStack(spacing: 8, alignment: .firstBaseline)
         stack.addArrangedSubview(titleLabel)
         stack.addArrangedSubview(UI.flexibleSpace())
@@ -140,6 +144,8 @@ final class StatCardView: NSView {
         valueLabel = UI.label("—", font: Fonts.rounded(20, .semibold))
         captionLabel = UI.label("", font: Fonts.system(10), color: .tertiaryLabelColor)
         super.init(frame: .zero)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -393,6 +399,8 @@ extension ClockSource {
         case .autoUnlock: return Theme.teal
         case .autoLock: return Theme.warning
         case .autoRollover: return Theme.accentSoft
+        case .autoLockAway: return Theme.warning
+        case .manualEdit: return Theme.accent
         }
     }
 }

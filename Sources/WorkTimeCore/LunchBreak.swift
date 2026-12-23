@@ -139,3 +139,53 @@ public enum WorkTimeCalculator {
         return workedSeconds(ledger: ledger, in: interval, now: now, settings: settings, calendar: calendar)
     }
 }
+
+
+
+extension WorkTimeCalculator {
+    /// 预计达标时刻：从 `now` 起按非午休时间累计 `remainingSeconds` 净工时（自动跳过今天/明天的午休）。
+    public static func estimatedTargetDate(
+        now: Date,
+        remainingSeconds: TimeInterval,
+        settings: Settings,
+        calendar: Calendar = AppCalendar.calendar()
+    ) -> Date? {
+        guard remainingSeconds > 0 else { return nil }
+        var lunchIntervals: [DateInterval] = []
+        let startDay = calendar.startOfDay(for: now)
+        for offset in 0...3 {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: startDay),
+                  let lunch = lunchInterval(
+                      forDayKey: AppCalendar.dayKey(for: day, calendar: calendar),
+                      lunch: settings.lunchBreak,
+                      calendar: calendar
+                  ) else { continue }
+            lunchIntervals.append(lunch)
+        }
+        lunchIntervals.sort { $0.start < $1.start }
+
+        var remaining = remainingSeconds
+        let step: TimeInterval = 60
+        var cursor = now
+        let limit = now.addingTimeInterval(72 * 3600)
+        while cursor < limit {
+            if let currentLunch = lunchIntervals.first(where: { $0.start <= cursor && cursor < $0.end }) {
+                cursor = currentLunch.end
+                continue
+            }
+            var stepEnd = cursor.addingTimeInterval(step)
+            if let upcomingLunch = lunchIntervals.first(where: { $0.start >= cursor && $0.start < stepEnd }) {
+                stepEnd = upcomingLunch.start
+            }
+            let segment = stepEnd.timeIntervalSince(cursor)
+            if remaining <= segment {
+                let rawTarget = cursor.addingTimeInterval(remaining)
+                let elapsed = rawTarget.timeIntervalSince(now)
+                return now.addingTimeInterval(max(step, ceil(elapsed / 60) * 60))
+            }
+            remaining -= segment
+            cursor = stepEnd
+        }
+        return limit
+    }
+}

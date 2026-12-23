@@ -69,10 +69,12 @@ enum UI {
         label.alignment = alignment
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         return label
     }
 
-    static func verticalStack(spacing: CGFloat = 8, alignment: NSLayoutConstraint.Attribute = .width) -> NSStackView {
+    static func verticalStack(spacing: CGFloat = 8, alignment: NSLayoutConstraint.Attribute = .leading) -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.spacing = spacing
@@ -93,6 +95,8 @@ enum UI {
         label.lineBreakMode = .byWordWrapping
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.defaultHigh + 1, for: .vertical)
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         return label
     }
 
@@ -104,6 +108,23 @@ enum UI {
         stack.distribution = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
+    }
+
+    /// 往垂直堆栈里添加一个横向撑满的子视图（统一用 .leading 对齐，避免 NSStackView 上 .width 等价于 .left 导致文字乱跑）。
+    static func fillWidth(_ child: NSView, in stack: NSStackView) {
+        stack.addArrangedSubview(child)
+        let constraint = child.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        constraint.isActive = true
+    }
+
+    /// 弹性纵向占位：专门用来吸收滚动区内多余高度，避免卡片/按钮被拉长。
+    static func verticalSpacer() -> NSView {
+        let view = NSView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        return view
     }
 
     /// 水平方向可伸缩的占位视图。

@@ -71,6 +71,8 @@ final class BarChartView: NSView {
     }
 
     var emptyText = "当前周期暂无数据"
+    var onSelectIndex: ((Int) -> Void)?
+    private var hoveredIndex: Int?
 
     override func draw(_ dirtyRect: NSRect) {
         let axisWidth: CGFloat = 34
@@ -123,11 +125,17 @@ final class BarChartView: NSView {
                 marker.stroke()
             }
 
+            if hoveredIndex == index {
+                let highlight = NSBezierPath(roundedRect: NSRect(x: originX - 2, y: plot.minY, width: barWidth + 4, height: max(regularHeight + overtimeHeight, 1)), xRadius: 4, yRadius: 4)
+                Theme.accent.withAlphaComponent(0.12).setFill()
+                highlight.fill()
+            }
+
             drawCentered(
                 datum.title,
                 in: NSRect(x: plot.minX + slot * CGFloat(index), y: 0, width: slot, height: labelHeight - 4),
-                color: .secondaryLabelColor,
-                font: Fonts.system(10)
+                color: hoveredIndex == index ? Theme.accent : .secondaryLabelColor,
+                font: hoveredIndex == index ? Fonts.system(10, .semibold) : Fonts.system(10)
             )
         }
     }
@@ -135,6 +143,56 @@ final class BarChartView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    private func index(at locationInView: NSPoint) -> Int? {
+        guard !data.isEmpty else { return nil }
+        let axisWidth: CGFloat = 34
+        let plotMaxX = max(axisWidth + 1, bounds.width - 10)
+        guard locationInView.x >= axisWidth, locationInView.x <= plotMaxX else { return nil }
+        let slot = (plotMaxX - axisWidth) / CGFloat(data.count)
+        guard slot > 0 else { return nil }
+        let idx = Int((locationInView.x - axisWidth) / slot)
+        return idx >= 0 && idx < data.count ? idx : nil
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let newIndex = index(at: point)
+        if newIndex != hoveredIndex {
+            hoveredIndex = newIndex
+            needsDisplay = true
+        }
+        if let newIndex {
+            let datum = data[newIndex]
+            toolTip = "\(datum.title)：工时 \(DurationFormat.decimalHours(datum.totalHours, fractionDigits: 2)) 小时" + (onSelectIndex != nil ? "（点击打开当天明细）" : "")
+        } else {
+            toolTip = nil
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredIndex = nil
+        toolTip = nil
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let idx = index(at: point) {
+            onSelectIndex?(idx)
+        }
     }
 
     private func chartMaxValue() -> Double {

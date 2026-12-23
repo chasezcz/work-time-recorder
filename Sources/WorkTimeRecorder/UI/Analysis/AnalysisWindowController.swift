@@ -21,6 +21,10 @@ final class AnalysisWindowController: NSWindowController {
         super.init(window: window)
     }
 
+    func selectTab(_ index: Int) {
+        (contentViewController as? AnalysisTabViewController)?.selectTab(index)
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 }
@@ -76,28 +80,42 @@ final class AnalysisTabViewController: NSViewController {
         show(index: 0)
     }
 
+    func selectTab(_ index: Int) {
+        guard index >= 0, index < pages.count else { return }
+        _ = view
+        segmented.selectedSegment = index
+        show(index: index)
+    }
+
     @objc private func segmentChanged(_ sender: NSSegmentedControl) {
         show(index: sender.selectedSegment)
     }
 
+    private var pageViews: [NSView] = []
+
     private func show(index: Int) {
         guard index >= 0, index < pages.count, index != currentIndex else { return }
-        if currentIndex >= 0 {
-            let previous = pages[currentIndex]
-            previous.view.removeFromSuperview()
-            previous.removeFromParent()
+        if pageViews.isEmpty {
+            // 三个页面只创建一次，切标签只切显隐：保留各自滚动位置和选择状态，也不会触发窗口尺寸抖动。
+            preferredContentSize = NSSize(width: 980, height: 700)
+            for page in pages {
+                addChild(page)
+                let pageView = page.view
+                pageView.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(pageView)
+                NSLayoutConstraint.activate([
+                    pageView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    pageView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    pageView.topAnchor.constraint(equalTo: container.topAnchor),
+                    pageView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+                ])
+                pageViews.append(pageView)
+            }
         }
         currentIndex = index
-        let page = pages[index]
-        addChild(page)
-        let pageView = page.view
-        pageView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(pageView)
-        NSLayoutConstraint.activate([
-            pageView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            pageView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            pageView.topAnchor.constraint(equalTo: container.topAnchor),
-            pageView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+        for (idx, view) in pageViews.enumerated() {
+            view.isHidden = (idx != index)
+        }
+        (pages[index] as? ExportViewController)?.refreshIfNeeded()
     }
 }

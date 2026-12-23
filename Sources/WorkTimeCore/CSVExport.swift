@@ -65,11 +65,20 @@ public enum CSVExport {
         calendar: Calendar = AppCalendar.calendar()
     ) -> String {
         let timeFormatter = AppCalendar.formatter("HH:mm", calendar: calendar)
-        let rows = ledger.sessions(in: interval, now: now).map { entry -> [String] in
+        let rows = ledger.sessions(in: interval, now: now, calendar: calendar).map { entry -> [String] in
             let session = entry.session
-            let key = AppCalendar.dayKey(for: session.start, calendar: calendar)
-            let crossesMidnight = AppCalendar.dayKey(for: max(entry.end, session.start), calendar: calendar) != key
-            let endText = session.end == nil ? "进行中" : timeFormatter.string(from: entry.end)
+            let key = entry.dateKey
+            let sessionDayKey = AppCalendar.dayKey(for: session.start, calendar: calendar)
+            let crossesMidnight = AppCalendar.dayKey(for: entry.end, calendar: calendar) != sessionDayKey
+                || AppCalendar.dayKey(for: session.end ?? now, calendar: calendar) != sessionDayKey
+            let endText: String
+            if session.end == nil && entry.end >= now.addingTimeInterval(-1) {
+                endText = "进行中"
+            } else if entry.end == AppCalendar.dayInterval(forDayKey: key, calendar: calendar)?.end {
+                endText = "24:00"
+            } else {
+                endText = timeFormatter.string(from: entry.end)
+            }
             let gross = entry.end.timeIntervalSince(entry.start)
             let breakSeconds = WorkTimeCalculator.breakSeconds(
                 ledger: ledger,
@@ -81,9 +90,9 @@ public enum CSVExport {
             let net = max(0, gross - breakSeconds)
             return [
                 key,
-                AppCalendar.weekdayName(session.start, calendar: calendar),
+                AppCalendar.weekdayName(entry.start, calendar: calendar),
                 holidayLabel(key, holidays: holidays),
-                timeFormatter.string(from: session.start),
+                timeFormatter.string(from: entry.start),
                 endText,
                 DurationFormat.decimalHours(gross, fractionDigits: 2),
                 DurationFormat.decimalHours(breakSeconds, fractionDigits: 2),
@@ -112,7 +121,7 @@ public enum CSVExport {
         for dayStart in AppCalendar.days(in: interval, calendar: calendar) {
             let key = AppCalendar.dayKey(for: dayStart, calendar: calendar)
             guard let dayInterval = AppCalendar.dayInterval(forDayKey: key, calendar: calendar) else { continue }
-            let entries = ledger.sessions(in: dayInterval, now: now)
+            let entries = ledger.sessions(in: dayInterval, now: now, calendar: calendar)
             let worked = WorkTimeCalculator.workedSeconds(
                 ledger: ledger,
                 in: dayInterval,

@@ -155,7 +155,7 @@ public enum Analytics {
                 settings: settings,
                 calendar: calendar
             )
-            let entries = ledger.sessions(in: dayInterval, now: now)
+            let entries = ledger.sessions(in: dayInterval, now: now, calendar: calendar)
             let day = ledger.day(key)
             let holiday = holidays[key]
             let weekend = AppCalendar.isWeekend(dayStart, calendar: calendar)
