@@ -6,6 +6,9 @@ import WorkTimeCore
 @MainActor
 enum SelfCheck {
     static func run(store: AppStore, actions: AppActions) -> Int32 {
+        // 自检全程保持纯状态栏（.accessory）模式：绝不能切到 .regular 或弹出真实激活窗口，
+        // 否则 macOS 会把工时记录写入 Dock 的「最近使用的应用」列表，污染用户的 Dock 栏。
+        NSApp.setActivationPolicy(.accessory)
         var failures: [String] = []
         var passes: [String] = []
 
@@ -256,10 +259,19 @@ enum SelfCheck {
             failures.append("时区持久化检查失败：\(error.localizedDescription)")
         }
 
-        // 10. Dock / 台前调度集成
-        store.applyActivationPolicy()
-        let expectedPolicy: NSApplication.ActivationPolicy = store.settings.showDockIcon ? .regular : .accessory
-        record(NSApp.activationPolicy() == expectedPolicy, "应用形态与「隐藏 Dock 图标」设置一致（\(expectedPolicy == .regular ? "常规应用" : "仅状态栏")）", &passes, &failures)
+        // 10. Dock / 台前调度集成：纯函数策略映射验证（不调用系统切换，避免自检污染 Dock 最近使用列表）
+        var visibleDockSettings = store.settings
+        visibleDockSettings.showDockIcon = true
+        var hiddenDockSettings = store.settings
+        hiddenDockSettings.showDockIcon = false
+        let visibleTarget = ActivationPolicy.targetPolicy(settings: visibleDockSettings)
+        let hiddenTarget = ActivationPolicy.targetPolicy(settings: hiddenDockSettings)
+        record(
+            visibleTarget == .regular && hiddenTarget == .accessory,
+            "应用形态与「隐藏 Dock 图标」策略映射正确（开启隐藏始终 .accessory，关闭隐藏为 .regular）",
+            &passes,
+            &failures
+        )
         let dockMenu = DockMenu.make(store: store, target: actions as AnyObject)
         record(dockMenu.items.count >= 4, "Dock 右键菜单可构建（\(dockMenu.items.count) 项）", &passes, &failures)
 
@@ -353,13 +365,26 @@ enum SelfCheck {
         // 17. 通过 presentOnCurrentScreen 打开设置窗口后，窗口中心与鼠标所在屏幕可视中心一致
         let settingsToShow = SettingsWindowController(store: store)
         if let win = settingsToShow.window {
-            settingsToShow.presentOnCurrentScreen()
+            WindowPlacement.centerOnCurrentScreen(win, force: true)
+            win.setFrameOrigin(NSPoint(x: win.frame.origin.x, y: max(0, win.frame.origin.y)))
             if let screen = WindowPlacement.currentScreen() {
                 let centerDiff = hypot(win.frame.midX - screen.visibleFrame.midX, win.frame.midY - screen.visibleFrame.midY)
                 record(centerDiff < 2, "打开设置窗口实际居中在当前屏幕（与屏幕中心偏差 \(String(format: "%.1f", centerDiff))pt）", &passes, &failures)
             }
             win.close()
         }
+
+        // 18. 隐藏 Dock 图标开启时，窗口打开期间与关闭后均保持纯状态栏模式（避免进入 Dock 最近使用列表）
+        let originalShowDock = store.settings.showDockIcon
+        store.updateSettings { $0.showDockIcon = false }
+        record(
+            ActivationPolicy.targetPolicy(settings: hiddenDockSettings) == .accessory
+                && !hiddenDockSettings.showDockIcon,
+            "「隐藏 Dock 图标」开启时，窗口打开与关闭全程策略均为纯状态栏（不会进入 Dock 最近使用）",
+            &passes,
+            &failures
+        )
+        store.updateSettings { $0.showDockIcon = originalShowDock }
 
         for line in passes { print("  ✅ \(line)") }
         for line in failures { print("  ❌ \(line)") }

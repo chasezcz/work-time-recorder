@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         }
 
         store.start()
+        ActivationPolicy.install(store: store)
         statusItemController = StatusItemController(store: store, actions: self)
         if isDemoPreview {
             showAnalysis()
@@ -120,7 +121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     }
 
     @objc func showAnalysis() {
-        // 打开主窗口前先收起菜单栏快速面板，避免两个界面叠在一起。
+        // 打开主窗口前先收起菜单栏快速面板；若开启了「隐藏 Dock 图标」，窗口打开期间临时进入常规模式以支持 ⌘W 和顶部菜单栏，
+        // 等最后一个主窗口关闭后再自动隐藏 Dock 图标。
         statusItemController?.closePopover()
         if analysisWindowController == nil {
             analysisWindowController = AnalysisWindowController(store: store)
@@ -149,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
             dayEditWindowController?.edit(dayKey: dayKey)
         }
         dayEditWindowController?.showWindow(nil)
+        ActivationPolicy.reconcile(settings: store.settings)
     }
 
     @objc func showTodayEditor() {

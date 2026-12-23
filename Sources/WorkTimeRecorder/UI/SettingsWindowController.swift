@@ -271,7 +271,7 @@ final class SettingsViewController: NSViewController {
                 row(title: "隐藏 Dock 图标（只保留右上角状态栏）", control: hideDockIconSwitch),
                 row(title: "开机自动启动", control: launchAtLoginSwitch)
             ],
-            hint: "开启“隐藏 Dock 图标”后，所有打卡和补录功能都可通过状态栏左键面板或右键菜单使用。开机自启动通过系统后台项目注册，需要以 .app 形式运行。"
+            hint: "开启“隐藏 Dock 图标”后，应用只保留状态栏图标，打开或 ⌘W 关闭任何窗口都不会在 Dock 中出现。若之前在 Dock 的“最近使用”区域残留了图标，在该图标上右键「选项 → 从程序坞中移除」一次即可彻底清除。"
         )
     }
 

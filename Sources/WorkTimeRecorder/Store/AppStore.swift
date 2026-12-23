@@ -521,11 +521,9 @@ final class AppStore: ObservableObject {
         tick()
     }
 
-    /// 根据设置切换“常规应用（有 Dock 图标、可参与台前调度）”与“仅状态栏”形态。
+    /// 根据设置与当前可见主窗口状态同步 Dock 图标显隐。
     func applyActivationPolicy() {
-        let policy: NSApplication.ActivationPolicy = state.settings.showDockIcon ? .regular : .accessory
-        guard NSApp.activationPolicy() != policy else { return }
-        NSApp.setActivationPolicy(policy)
+        ActivationPolicy.reconcile(settings: state.settings)
     }
 
     /// 修正某天首次打卡时间，用于补录/纠正上班时间。
