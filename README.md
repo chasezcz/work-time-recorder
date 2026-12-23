@@ -95,7 +95,7 @@ macOS 菜单栏工时记录 App（SQLite 本地存储）：解锁自动上班、
 
 ## 下载与安装（GitHub Release）
 
-直接从 [Releases](https://github.com/chasezcz/work-time-recorder/releases) 页面下载最新版 `工时记录.zip`，解压后把 `工时记录.app` 拖入 `/Applications`（应用程序）文件夹并双击打开。
+直接从 [Releases](https://github.com/chasezcz/work-time-recorder/releases) 页面下载最新版 **`WorkTimeRecorder-1.3.0-macos-arm64.zip`**（或最新版本号的 zip 包），解压后把 `工时记录.app` 拖入 `/Applications`（应用程序）文件夹并双击打开。
 
 > **首次打开提示**：本应用使用本地 ad-hoc 签名（未做 Apple 开发者公证）。如果 macOS 提示“无法验证开发者”或“已损坏”，请在「应用程序」里**右键点击 `工时记录.app` → 打开**，或在终端执行一次：
 > ```bash
