@@ -16,9 +16,19 @@ final class AnalysisWindowController: NSWindowController {
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentViewController = AnalysisTabViewController(store: store)
         window.setContentSize(NSSize(width: 980, height: 700))
-        window.center()
-        window.setFrameAutosaveName("WorkTimeAnalysisWindow")
         super.init(window: window)
+        // 不设置 setFrameAutosaveName：默认每次在当前屏幕可视区域正中间展开。
+        WindowPlacement.centerOnCurrentScreen(window, force: true)
+    }
+
+    func presentOnCurrentScreen() {
+        guard let window else { return }
+        if let currentScreen = WindowPlacement.currentScreen(), window.screen != currentScreen {
+            WindowPlacement.centerOnCurrentScreen(window, force: true)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 
     func selectTab(_ index: Int) {

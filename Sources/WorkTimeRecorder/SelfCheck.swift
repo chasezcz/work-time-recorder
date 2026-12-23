@@ -320,6 +320,47 @@ enum SelfCheck {
             failures.append("离席补下班自检异常：\(error.localizedDescription)")
         }
 
+        // 15. 窗口默认在当前屏幕正中展开，不使用历史窗口坐标自动保存
+        let leftScreenVisible = NSRect(x: -1440, y: 0, width: 1440, height: 869)
+        let centered = WindowPlacement.centeredFrame(contentSize: NSSize(width: 640, height: 700), in: leftScreenVisible)
+        let expectedCenterX = leftScreenVisible.midX - 320
+        let expectedCenterY = leftScreenVisible.midY - 350
+        record(
+            abs(centered.midX - leftScreenVisible.midX) < 1 && abs(centered.midY - leftScreenVisible.midY) < 1,
+            "当前屏幕居中计算准确（左副屏示例中心 \(Int(centered.midX)),\(Int(centered.midY))，期望 \(Int(leftScreenVisible.midX)),\(Int(leftScreenVisible.midY))）",
+            &passes,
+            &failures
+        )
+        _ = (expectedCenterX, expectedCenterY)
+
+        let placementWindows = [SettingsWindowController(store: store).window, AnalysisWindowController(store: store).window, DayEditWindowController(store: store, dayKey: store.todayKey).window]
+        record(
+            placementWindows.allSatisfy { $0 != nil && ($0?.frameAutosaveName ?? "").isEmpty },
+            "设置 / 分析 / 补录窗口均未绑定历史位置记忆（frameAutosaveName 为空）",
+            &passes,
+            &failures
+        )
+
+        // 16. ⌘W 关闭当前窗口快捷键已注册，且不抢占系统 ⌘A 全选
+        let mainMenu = NSApp.mainMenu
+        let allItems = (mainMenu?.items ?? []).flatMap { $0.submenu?.items ?? [] }
+        let hasCmdW = allItems.contains { $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask.contains(.command) && $0.action == #selector(NSWindow.performClose(_:)) }
+        let cmdAItems = allItems.filter { $0.keyEquivalent.lowercased() == "a" && $0.keyEquivalentModifierMask.contains(.command) }
+        let hasHijackedCmdA = cmdAItems.contains { $0.action == #selector(AppDelegate.showAnalysis) }
+        record(hasCmdW, "主菜单包含「关闭窗口（⌘W）」快捷键（performClose）", &passes, &failures)
+        record(!hasHijackedCmdA, "未占用系统标准 ⌘A 全选快捷键", &passes, &failures)
+
+        // 17. 通过 presentOnCurrentScreen 打开设置窗口后，窗口中心与鼠标所在屏幕可视中心一致
+        let settingsToShow = SettingsWindowController(store: store)
+        if let win = settingsToShow.window {
+            settingsToShow.presentOnCurrentScreen()
+            if let screen = WindowPlacement.currentScreen() {
+                let centerDiff = hypot(win.frame.midX - screen.visibleFrame.midX, win.frame.midY - screen.visibleFrame.midY)
+                record(centerDiff < 2, "打开设置窗口实际居中在当前屏幕（与屏幕中心偏差 \(String(format: "%.1f", centerDiff))pt）", &passes, &failures)
+            }
+            win.close()
+        }
+
         for line in passes { print("  ✅ \(line)") }
         for line in failures { print("  ❌ \(line)") }
         print(failures.isEmpty ? "self-check 通过（\(passes.count) 项）" : "self-check 失败（\(failures.count) 项）")

@@ -291,8 +291,8 @@ final class PopoverViewController: NSViewController {
         clockOutButton.isHidden = !store.isWorking
         undoButton.isHidden = !store.canUndoClockOut
         undoButton.toolTip = "回来加班时，撤销最近一次下班打卡，恢复上班状态"
-        clockInButton.toolTip = store.todayIsOffDay ? "今天是休息日，手动加班打卡" : "手动记录一次上班打卡"
-        clockOutButton.toolTip = "立即结束当前上班记录（键盘快捷键 ⌘D）"
+        clockInButton.toolTip = store.todayIsOffDay ? "今天是休息日，手动加班打卡" : "手动记录一次上班打卡（快捷键 ⇧⌘B）"
+        clockOutButton.toolTip = "立即结束当前上班记录（快捷键 ⇧⌘D）"
 
         targetMenuButton.title = store.todayHasCustomTarget
             ? "今日目标：\(DurationFormat.text(store.todayTargetSeconds))（自定义 · 点击调整）"

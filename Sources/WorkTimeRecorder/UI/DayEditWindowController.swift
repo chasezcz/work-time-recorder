@@ -126,7 +126,7 @@ final class DayEditWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         buildContent(in: window)
         loadDraft(for: dayKey)
-        window.center()
+        WindowPlacement.centerOnCurrentScreen(window, force: true)
         cancellable = store.observe { [weak self] in
             guard let self else { return }
             // 外部（例如自动锁屏）改变了当天记录且当前窗口无未保存修改时，自动同步显示。
@@ -140,6 +140,10 @@ final class DayEditWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { nil }
 
     override func showWindow(_ sender: Any?) {
+        if let window, let currentScreen = WindowPlacement.currentScreen(), window.screen != currentScreen {
+            WindowPlacement.centerOnCurrentScreen(window, force: true)
+        }
+        NSApp.activate(ignoringOtherApps: true)
         super.showWindow(sender)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(nil)

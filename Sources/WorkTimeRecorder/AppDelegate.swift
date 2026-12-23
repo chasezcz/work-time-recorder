@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     private lazy var store: AppStore = .shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+
         if CommandLine.arguments.contains("--self-check") {
             // 自检一律使用隔离的临时数据目录，绝不读写用户真实的 state.json。
             let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -38,8 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
             let code = SelfCheck.run(store: isolatedStore, actions: self)
             exit(code)
         }
-
-        buildMainMenu()
         let isDemoPreview = CommandLine.arguments.contains("--demo")
         let isCelebratePreview = CommandLine.arguments.contains("--celebrate-demo")
 
@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
             store = AppStore(fileStore: StateFileStore(directoryURL: tempDir))
             store.applyDemoState(DemoMode.makeState(calendar: store.calendar))
         } else {
+            WindowPlacement.clearLegacySavedFrames()
             // 防止从 dist/ 与 /Applications 同时启动两个进程写同一个 state.json。
             guard acquireSingleInstanceLock() else {
                 NSLog("[WorkTimeRecorder] 检测到已有实例在运行，本实例直接退出。")
@@ -119,11 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     }
 
     @objc func showAnalysis() {
-        NSApp.activate(ignoringOtherApps: true)
+        // 打开主窗口前先收起菜单栏快速面板，避免两个界面叠在一起。
+        statusItemController?.closePopover()
         if analysisWindowController == nil {
             analysisWindowController = AnalysisWindowController(store: store)
         }
-        analysisWindowController?.showWindow(nil)
+        analysisWindowController?.presentOnCurrentScreen()
     }
 
     @objc func showExport() {
@@ -132,20 +134,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
     }
 
     @objc func showSettings() {
-        NSApp.activate(ignoringOtherApps: true)
+        statusItemController?.closePopover()
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(store: store)
         }
-        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.presentOnCurrentScreen()
     }
 
     func showDayEditor(dayKey: String) {
+        statusItemController?.closePopover()
         if dayEditWindowController == nil {
             dayEditWindowController = DayEditWindowController(store: store, dayKey: dayKey)
         } else {
             dayEditWindowController?.edit(dayKey: dayKey)
         }
-        NSApp.activate(ignoringOtherApps: true)
         dayEditWindowController?.showWindow(nil)
     }
 
@@ -202,13 +204,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         let recordMenu = NSMenu(title: "打卡")
         recordItem.submenu = recordMenu
         let clockInItem = recordMenu.addItem(withTitle: "上班打卡", action: #selector(menuClockIn), keyEquivalent: "b")
+        clockInItem.keyEquivalentModifierMask = [.command, .shift]
         clockInItem.target = self
         let clockOutItem = recordMenu.addItem(withTitle: "下班打卡", action: #selector(menuClockOut), keyEquivalent: "d")
+        clockOutItem.keyEquivalentModifierMask = [.command, .shift]
         clockOutItem.target = self
         recordMenu.addItem(.separator())
         let editItem = recordMenu.addItem(withTitle: "编辑今日打卡记录…", action: #selector(editTodayRecordMenu), keyEquivalent: "e")
+        editItem.keyEquivalentModifierMask = [.command, .shift]
         editItem.target = self
-        let analysisItem = recordMenu.addItem(withTitle: "工时统计与分析…", action: #selector(showAnalysis), keyEquivalent: "a")
+        let analysisItem = recordMenu.addItem(withTitle: "工时统计与分析…", action: #selector(showAnalysis), keyEquivalent: "1")
         analysisItem.target = self
 
         let editMenuItem = NSMenuItem()
@@ -227,13 +232,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         mainMenu.addItem(windowItem)
         let windowMenu = NSMenu(title: "窗口")
         windowItem.submenu = windowMenu
-        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        // ⌘W 关闭当前窗口：NSWindow.performClose 由 AppKit 自动路由到当前 key window（且会触发编辑窗口未保存确认）。
+        let closeItem = windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        closeItem.target = nil
+        let miniItem = windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        miniItem.target = nil
         windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: "前置全部窗口", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        let bringAll = windowMenu.addItem(withTitle: "前置全部窗口", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        bringAll.target = nil
+        windowMenu.addItem(.separator())
+        let statsMenuItem = windowMenu.addItem(withTitle: "工时分析", action: #selector(showAnalysis), keyEquivalent: "1")
+        statsMenuItem.target = self
 
         NSApp.mainMenu = mainMenu
-        NSApp.windowsMenu = windowMenu
     }
 
     @objc private func editTodayRecordMenu() {

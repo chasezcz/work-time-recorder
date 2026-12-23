@@ -18,13 +18,24 @@ final class SettingsWindowController: NSWindowController {
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentViewController = SettingsViewController(store: store)
         window.setContentSize(NSSize(width: 640, height: 700))
-        window.center()
-        window.setFrameAutosaveName("WorkTimeSettingsWindowV2")
         super.init(window: window)
+        // 不设置 setFrameAutosaveName：避免读取系统历史左下角/其他屏幕坐标，每次打开默认在当前屏幕正中。
+        WindowPlacement.centerOnCurrentScreen(window, force: true)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    /// 打开设置窗口：若当前窗口不在鼠标所在屏幕，则居中到当前屏幕，再激活并置前。
+    func presentOnCurrentScreen() {
+        guard let window else { return }
+        if let currentScreen = WindowPlacement.currentScreen(), window.screen != currentScreen {
+            WindowPlacement.centerOnCurrentScreen(window, force: true)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
 }
 
 @MainActor
