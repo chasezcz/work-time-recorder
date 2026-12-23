@@ -111,6 +111,7 @@ swift run WorkTimeRecorder --celebrate-demo # 预览下班烟花（隔离临时�
 
 其他调试参数：
 - `--self-check`：在隔离临时目录中构建各界面与核心链路自检（不读写用户真实 `state.json`）；
+- `--stress-check`：真实界面控制器压力测试（1500 步高频开关面板/窗口、弹菜单与切换目标、模拟锁屏/解锁），带后台主线程看门狗，超过 5 秒无响应立即判失败，`./scripts/build_app.sh` 在出包前强制执行；
 - `--render-icons <目录>`：生成 App 图标与图标预览；
 - `--render-ui-previews <目录>`：用内存演示数据离屏渲染各窗口预览图（不弹窗、不写真实数据）。
 

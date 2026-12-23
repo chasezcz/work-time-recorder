@@ -18,6 +18,7 @@ final class SettingsWindowController: NSWindowController {
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentViewController = SettingsViewController(store: store)
         window.setContentSize(NSSize(width: 640, height: 700))
+        window.isReleasedWhenClosed = false
         super.init(window: window)
         // 不设置 setFrameAutosaveName：避免读取系统历史左下角/其他屏幕坐标，每次打开默认在当前屏幕正中。
         WindowPlacement.centerOnCurrentScreen(window, force: true)
@@ -32,9 +33,15 @@ final class SettingsWindowController: NSWindowController {
         if let currentScreen = WindowPlacement.currentScreen(), window.screen != currentScreen {
             WindowPlacement.centerOnCurrentScreen(window, force: true)
         }
+        (contentViewController as? SettingsViewController)?.refreshFromShow()
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    override func showWindow(_ sender: Any?) {
+        (contentViewController as? SettingsViewController)?.refreshFromShow()
+        super.showWindow(sender)
     }
 }
 
@@ -200,8 +207,14 @@ final class SettingsViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         cancellable = store.observe { [weak self] in
-            self?.refresh()
+            guard let self, self.view.window?.isVisible == true else { return }
+            self.refresh()
         }
+    }
+
+    func refreshFromShow() {
+        guard isViewLoaded else { return }
+        refresh()
     }
 
     func selectTab(_ index: Int) {

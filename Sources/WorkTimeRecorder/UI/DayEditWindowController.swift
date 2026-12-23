@@ -120,6 +120,7 @@ final class DayEditWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.title = "编辑打卡记录"
+        window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 560, height: 420)
         window.contentViewController = nil
         super.init(window: window)
@@ -128,10 +129,16 @@ final class DayEditWindowController: NSWindowController, NSWindowDelegate {
         loadDraft(for: dayKey)
         WindowPlacement.centerOnCurrentScreen(window, force: true)
         cancellable = store.observe { [weak self] in
-            guard let self else { return }
-            // 外部（例如自动锁屏）改变了当天记录且当前窗口无未保存修改时，自动同步显示。
-            if !self.hasUnsavedChanges {
+            guard let self, self.window?.isVisible == true else { return }
+            // 只有当天数据真的发生变化、且用户当前没有正在编辑的未保存修改时，才重新载入草稿。
+            guard !self.hasUnsavedChanges else { return }
+            let currentSessions = store.ledger.day(self.selectedDateKey).orderedSessions
+            let draftIDs = self.draft.map { $0.id }
+            let sameIDs = currentSessions.map { $0.id } == draftIDs
+            if !sameIDs {
                 self.loadDraft(for: self.selectedDateKey)
+            } else {
+                self.refreshSummary()
             }
         }
     }

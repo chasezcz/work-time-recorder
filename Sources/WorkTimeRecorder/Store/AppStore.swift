@@ -105,8 +105,14 @@ final class AppStore: ObservableObject {
     }
 
     func tick() {
-        now = Date()
-        reconcileActiveSessionOnTick(at: now, lockStartedAt: screenMonitor.lockedAt)
+        let newNow = Date()
+        // 每 30 秒或跨分钟时才触发一次 now 更新（驱动界面文案与倒计时），减少无意义的 Display Cycle 刷新。
+        let minuteBucket = Int(newNow.timeIntervalSince1970) / 30
+        let oldBucket = Int(now.timeIntervalSince1970) / 30
+        if minuteBucket != oldBucket {
+            now = newNow
+        }
+        reconcileActiveSessionOnTick(at: newNow, lockStartedAt: screenMonitor.lockedAt)
         checkTargetReminder()
     }
 
@@ -744,9 +750,16 @@ final class AppStore: ObservableObject {
 
     /// 订阅状态变化（界面层使用，回调在主线程下一次循环触发）。
     func observe(_ handler: @escaping () -> Void) -> AnyCancellable {
-        objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { _ in handler() }
+        var scheduled = false
+        return objectWillChange
+            .sink { _ in
+                guard !scheduled else { return }
+                scheduled = true
+                DispatchQueue.main.async {
+                    scheduled = false
+                    handler()
+                }
+            }
     }
 
     private func persist() {

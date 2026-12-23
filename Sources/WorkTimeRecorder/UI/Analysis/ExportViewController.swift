@@ -96,7 +96,7 @@ final class ExportViewController: NSViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        cancellable = store.observe { [weak self] in
+        cancellable = observeWhileVisible(store: store) { [weak self] in
             self?.refresh()
         }
     }

@@ -111,11 +111,21 @@ final class PopoverViewController: NSViewController {
         refresh()
     }
 
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        let size = view.fittingSize
-        if preferredContentSize != size {
-            preferredContentSize = size
+    /// 在内容真正变化后计算一次尺寸（绝不在 viewDidLayout 回调里重入修改约束，避免布局死循环）。
+    private var pendingSizeUpdate = false
+
+    private func updatePreferredContentSizeIfNeeded() {
+        guard isViewLoaded, !pendingSizeUpdate else { return }
+        pendingSizeUpdate = true
+        // 延后到下一轮 RunLoop 执行，绝不在 refresh()/布局回调中同步调用 layoutSubtreeIfNeeded 重入约束引擎。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSizeUpdate = false
+            guard self.view.window != nil else { return }
+            let target = self.view.fittingSize
+            if abs(self.preferredContentSize.width - target.width) > 0.5 || abs(self.preferredContentSize.height - target.height) > 0.5 {
+                self.preferredContentSize = target
+            }
         }
     }
 
@@ -208,11 +218,8 @@ final class PopoverViewController: NSViewController {
         UI.fillWidth(footer, in: stack)
     }
 
-    private func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        box.translatesAutoresizingMaskIntoConstraints = false
-        return box
+    private func separator() -> NSView {
+        UI.separatorLine()
     }
 
     // MARK: - 刷新
@@ -300,6 +307,7 @@ final class PopoverViewController: NSViewController {
 
         rebuildSessions()
         refreshFeedback()
+        updatePreferredContentSizeIfNeeded()
     }
 
     private func refreshFeedback() {
@@ -312,7 +320,20 @@ final class PopoverViewController: NSViewController {
         }
     }
 
+    private var lastSessionSignature: String = ""
+
+    private func sessionSignature() -> String {
+        var parts = store.todaySessions.map { s -> String in
+            "\(s.id.uuidString)-\(s.start.timeIntervalSince1970)-\(s.end?.timeIntervalSince1970 ?? -1)"
+        }
+        parts.append("active:\(store.isWorking)-\(store.todayIsOffDay)-\(store.todayLunchSeconds.rounded())")
+        return parts.joined(separator: "|")
+    }
+
     private func rebuildSessions() {
+        let signature = sessionSignature()
+        guard signature != lastSessionSignature else { return }
+        lastSessionSignature = signature
         sessionStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         recordCountLabel.stringValue = store.todaySessions.isEmpty ? "" : "\(store.todaySessions.count) 段"
 

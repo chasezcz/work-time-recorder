@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         store.start()
         ActivationPolicy.install(store: store)
         statusItemController = StatusItemController(store: store, actions: self)
+        installWindowLifecycleObservers()
         if isDemoPreview {
             showAnalysis()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -72,6 +73,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions {
         if isCelebratePreview {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 ClockOutCelebrationPresenter.shared.celebrate(workedSeconds: 8 * 3600 + 32 * 60)
+            }
+        }
+    }
+
+    /// 窗口关闭时立即释放窗口控制器，让视图树与约束被销毁（绝不保留隐藏窗口在后台每 15 秒刷新重建列表）。
+    private func installWindowLifecycleObservers() {
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let closing = note.object as? NSWindow else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let wc = self.analysisWindowController, wc.window === closing {
+                    self.analysisWindowController = nil
+                }
+                if let wc = self.settingsWindowController, wc.window === closing {
+                    self.settingsWindowController = nil
+                }
+                if let wc = self.dayEditWindowController, wc.window === closing {
+                    self.dayEditWindowController = nil
+                }
+            }
+        }
+
+        // 锁屏/休眠瞬间主动关闭菜单栏面板，避免半开的浮层跨锁屏残留导致 AppKit 场景状态异常。
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.statusItemController?.closePopover()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.statusItemController?.closePopover()
             }
         }
     }

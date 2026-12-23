@@ -386,6 +386,11 @@ enum SelfCheck {
         )
         store.updateSettings { $0.showDockIcon = originalShowDock }
 
+        // 19. 防死循环回归：界面中不得再包含 NSBox（避免 intrinsicContentSize 触发约束求解器重入）
+        let nsBoxCount = countViews(of: NSBox.self, in: popoverView)
+            + countViews(of: NSBox.self, in: analysisController.window?.contentView)
+        record(nsBoxCount == 0, "快速面板与分析界面均不含 NSBox（已替换为纯绘制分隔线）", &passes, &failures)
+
         for line in passes { print("  ✅ \(line)") }
         for line in failures { print("  ❌ \(line)") }
         print(failures.isEmpty ? "self-check 通过（\(passes.count) 项）" : "self-check 失败（\(failures.count) 项）")

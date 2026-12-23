@@ -113,17 +113,35 @@ enum UI {
     /// 往垂直堆栈里添加一个横向撑满的子视图（统一用 .leading 对齐，避免 NSStackView 上 .width 等价于 .left 导致文字乱跑）。
     static func fillWidth(_ child: NSView, in stack: NSStackView) {
         stack.addArrangedSubview(child)
-        let constraint = child.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        constraint.isActive = true
+        // 用 leading/trailing 贴边（priority 999，低于 required）替代 widthAnchor == stack.widthAnchor。
+        // 避免在多层嵌套 stack 中堆叠大量 required 等宽方程导致 AutoLayout 单纯形矩阵退化。
+        let leading = child.leadingAnchor.constraint(equalTo: stack.leadingAnchor)
+        leading.priority = NSLayoutConstraint.Priority(999)
+        let trailing = child.trailingAnchor.constraint(equalTo: stack.trailingAnchor)
+        trailing.priority = NSLayoutConstraint.Priority(999)
+        NSLayoutConstraint.activate([leading, trailing])
     }
 
-    /// 弹性纵向占位：专门用来吸收滚动区内多余高度，避免卡片/按钮被拉长。
+    /// 弹性纵向占位：固定 1pt 高、最低优先级，不引入额外方程。
     static func verticalSpacer() -> NSView {
         let view = NSView()
         view.translatesAutoresizingMaskIntoConstraints = false
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        view.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        let h = view.heightAnchor.constraint(equalToConstant: 0)
+        h.priority = NSLayoutConstraint.Priority(100)
+        h.isActive = true
+        return view
+    }
+
+    /// 1pt 分隔线：纯 NSView 绘制，不使用 NSBox（避免 NSBox intrinsicContentSize 在 AutoLayout
+    /// 求解期触发重入导致主线程死循环）。
+    static func separatorLine() -> NSView {
+        let view = SeparatorLineView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        view.setContentHuggingPriority(.required, for: .vertical)
+        view.setContentCompressionResistancePriority(.required, for: .vertical)
         return view
     }
 
@@ -143,5 +161,16 @@ enum UI {
 
     static func time(_ date: Date, calendar: Calendar = AppCalendar.calendar()) -> String {
         AppCalendar.formatter("HH:mm", calendar: calendar).string(from: date)
+    }
+}
+
+
+/// 纯绘制分隔线（无 intrinsicContentSize，零重入风险）。
+final class SeparatorLineView: NSView {
+    override var intrinsicContentSize: NSSize { .zero }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.gridLine.setFill()
+        dirtyRect.fill()
     }
 }

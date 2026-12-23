@@ -12,6 +12,7 @@ final class StatisticsViewController: NSViewController {
         }
     }
     private var cancellable: AnyCancellable?
+    private var presentObserver: NSObjectProtocol?
 
     private lazy var granularityControl: NSSegmentedControl = {
         let control = NSSegmentedControl(
@@ -128,8 +129,14 @@ final class StatisticsViewController: NSViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        cancellable = store.observe { [weak self] in
+        cancellable = observeWhileVisible(store: store) { [weak self] in
             self?.refresh()
+        }
+        presentObserver = NotificationCenter.default.addObserver(forName: .workTimeWindowDidPresent, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.view.window?.isVisible == true && !self.view.isHidden else { return }
+                self.refresh()
+            }
         }
     }
 
@@ -173,8 +180,7 @@ final class StatisticsViewController: NSViewController {
     }
 
     private func addFullWidth(_ child: NSView, to stack: NSStackView) {
-        stack.addArrangedSubview(child)
-        child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        UI.fillWidth(child, in: stack)
     }
 
     private func makeStepperButton(symbol: String, action: Selector) -> NSButton {
@@ -195,7 +201,13 @@ final class StatisticsViewController: NSViewController {
         return PeriodGranularity.allCases[index]
     }
 
+    func refreshFromShow() {
+        guard isViewLoaded else { return }
+        refresh()
+    }
+
     private func refresh() {
+        guard isViewLoaded else { return }
         let stats = store.periodStats(granularity: granularity, offset: offset)
         store.ensureHolidaysLoaded(forInterval: stats.interval)
 
@@ -261,7 +273,12 @@ final class StatisticsViewController: NSViewController {
         rebuildDayList(stats)
     }
 
+    private var lastTimelineSignature = ""
+
     private func rebuildTimelineRows(_ entries: [(dateKey: String, session: WorkSession, start: Date, end: Date)]) {
+        let signature = entries.map { "\($0.session.id.uuidString)-\(Int($0.start.timeIntervalSince1970))-\(Int($0.end.timeIntervalSince1970))" }.joined(separator: "|") + "-\(Int(store.now.timeIntervalSince1970) / 30)"
+        guard signature != lastTimelineSignature else { return }
+        lastTimelineSignature = signature
         timelineStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard !entries.isEmpty else {
             addFullWidth(
@@ -308,7 +325,13 @@ final class StatisticsViewController: NSViewController {
         }
     }
 
+    private var lastDayListSignature = ""
+
     private func rebuildDayList(_ stats: PeriodStats) {
+        let rowsToCheck = granularity == .day ? stats.days : stats.days.filter { $0.hasRecords || $0.isFuture == false }
+        let signature = rowsToCheck.map { "\($0.dateKey):\(Int($0.workedSeconds / 60)):\($0.sessionCount):\(Int($0.targetSeconds)):\($0.isFuture)" }.joined(separator: "|")
+        guard signature != lastDayListSignature else { return }
+        lastDayListSignature = signature
         dayListStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         let rows = granularity == .day ? stats.days : stats.days.filter { $0.hasRecords || $0.isFuture == false }
@@ -326,10 +349,7 @@ final class StatisticsViewController: NSViewController {
         for (index, day) in rows.enumerated() {
             addFullWidth(makeDayRow(day), to: dayListStack)
             if index != rows.count - 1 {
-                let separator = NSBox()
-                separator.boxType = .separator
-                separator.translatesAutoresizingMaskIntoConstraints = false
-                addFullWidth(separator, to: dayListStack)
+                UI.fillWidth(UI.separatorLine(), in: dayListStack)
             }
         }
     }

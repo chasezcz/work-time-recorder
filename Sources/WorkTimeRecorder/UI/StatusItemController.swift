@@ -15,6 +15,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var localClickMonitor: Any?
     private var keyMonitor: Any?
     private var appResignActiveObserver: NSObjectProtocol?
+    private var isTogglingPopover = false
 
     init(store: AppStore, actions: AppActions) {
         self.store = store
@@ -25,7 +26,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
         popover.contentViewController = popoverController
         popover.behavior = .transient
-        popover.animates = true
+        // 关闭面板开关动画：菜单栏面板即开即关，避免快速连点时动画中途切换状态导致 AppKit 约束重入死循环。
+        popover.animates = false
         popover.delegate = self
 
         popoverController.onModalStateChange = { [weak self] isModal in
@@ -94,7 +96,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func togglePopover(_ sender: Any?) {
-        guard statusItem.button != nil else { return }
+        guard statusItem.button != nil, !isTogglingPopover else { return }
+        isTogglingPopover = true
+        defer { isTogglingPopover = false }
         if popover.isShown {
             closePopover()
         } else {
@@ -103,7 +107,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func openPopover() {
-        guard let button = statusItem.button else { return }
+        guard !popover.isShown, let button = statusItem.button else { return }
         popoverController.refresh()
         NSApp.activate(ignoringOtherApps: true)
         // 不使用手动 makeKey()：交给 popover.show 自己管理焦点，保持 transient 正常追踪外部点击。

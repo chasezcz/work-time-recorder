@@ -16,6 +16,7 @@ final class AnalysisWindowController: NSWindowController {
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentViewController = AnalysisTabViewController(store: store)
         window.setContentSize(NSSize(width: 980, height: 700))
+        window.isReleasedWhenClosed = false
         super.init(window: window)
         // 不设置 setFrameAutosaveName：默认每次在当前屏幕可视区域正中间展开。
         WindowPlacement.centerOnCurrentScreen(window, force: true)
@@ -29,6 +30,12 @@ final class AnalysisWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+        NotificationCenter.default.post(name: .workTimeWindowDidPresent, object: window)
+    }
+
+    override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        NotificationCenter.default.post(name: .workTimeWindowDidPresent, object: window)
     }
 
     func selectTab(_ index: Int) {
@@ -126,6 +133,8 @@ final class AnalysisTabViewController: NSViewController {
         for (idx, view) in pageViews.enumerated() {
             view.isHidden = (idx != index)
         }
+        // 切到某个标签时再刷新该页数据（隐藏标签不做重绘），并通知页面自适应一次布局。
+        if let stats = pages[index] as? StatisticsViewController { stats.refreshFromShow() }
         (pages[index] as? ExportViewController)?.refreshIfNeeded()
     }
 }

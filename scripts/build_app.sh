@@ -40,6 +40,9 @@ fi
 echo "==> 自检（--self-check）"
 "$APP/Contents/MacOS/WorkTimeRecorder" --self-check
 
+echo "==> 界面压力与主线程防死循环压测（--stress-check）"
+"$APP/Contents/MacOS/WorkTimeRecorder" --stress-check
+
 echo "==> 打包 ${APP_NAME}.zip（标准 UTF-8 文件名、保留执行权限、不含 __MACOSX / ._ 垃圾文件）"
 ZIP="$ROOT/dist/${APP_NAME}.zip"
 rm -f "$ZIP"

@@ -16,6 +16,10 @@ if let index = CommandLine.arguments.firstIndex(of: "--render-ui-previews"),
     })
 }
 
+if CommandLine.arguments.contains("--stress-check") {
+    exit(MainActor.assumeIsolated { StressCheck.run() })
+}
+
 let appDelegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = appDelegate
 app.run()
