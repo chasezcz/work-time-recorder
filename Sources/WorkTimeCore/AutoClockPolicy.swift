@@ -2,16 +2,19 @@ import Foundation
 
 /// 自动打卡判定规则（纯函数，便于单测覆盖）。
 public enum AutoClockPolicy {
-    /// 自动上班：开启了自动上班、当前不在上班状态、已过时间门槛、且当天还没有任何打卡记录。
+    /// 自动上班：开启了自动上班、当前不在上班状态、已过时间门槛、且今天还没有正式打过卡。
     ///
-    /// - 非工作日（周末/节假日，不含调休补班）默认不自动上班，避免周末晚上开电脑误打卡；可在设置中开启。
-    /// - “当天没有任何记录”保证手动打过卡（或已经下班）之后不会被自动打卡打扰。
+    /// 铁律（解决“下班回家后远程唤醒电脑被自动算工时”的问题）：
+    /// - 只要今天在时间门槛之后打过卡（不管是手动上班还是解锁自动上班）并且已经下班
+    ///   （不管是手动下班还是锁屏/离席自动下班），当天之内再次解锁或远程唤醒电脑**一律不自动上班**。
+    ///   想继续加班必须手动点击「撤销下班」或「上班打卡」。
+    /// - 唯一允许的例外：今天 04:00（时间门槛）之前的所有片段都是“昨晚跨零点延续到今天的尾巴”
+    ///   （开始于昨天、在今天门槛之前就已结束），今天尚未真正开始过工作，早上正常解锁可以自动上班。
     public static func shouldAutoClockIn(
         settings: Settings,
         ledger: WorkTimeLedger,
         now: Date,
         holidays: [String: HolidayDay] = [:],
-        allowAfterAutomaticClockOut: Bool = false,
         calendar: Calendar = AppCalendar.calendar()
     ) -> Bool {
         guard settings.automaticClockInEnabled else { return false }
@@ -24,17 +27,16 @@ public enum AutoClockPolicy {
         let key = AppCalendar.dayKey(for: now, calendar: calendar)
         let day = ledger.day(key)
         if day.sessions.isEmpty { return true }
-        guard let latest = day.orderedSessions.last, let end = latest.end, now > end else { return false }
 
-        // 凌晨时间门槛（默认 04:00）之前就结束的打卡，属于前一晚的加班收尾，
-        // 例如过零点后继续干到 00:40 手动下班，第二天早上 09:30 解锁仍应正常自动上班。
-        if end < thresholdDate(now: now, settings: settings, calendar: calendar) {
-            return true
+        // 已有打卡片段：只要它们全部在凌晨时间门槛（默认 04:00）之前结束，
+        // 就属于“昨晚熬夜跨零点延续的尾巴”，今天还没正式开始上班，早上可正常自动上班；
+        // 只要有任何一段在门槛之后（或跨过门槛）结束，说明今天已经上过班/下过班，绝不再自动上班。
+        let threshold = thresholdDate(now: now, settings: settings, calendar: calendar)
+        let allEndedBeforeThreshold = day.sessions.allSatisfy { session -> Bool in
+            guard let end = session.end else { return false }
+            return end <= threshold && now >= end
         }
-
-        // 门槛之后的结束：手动下班不打扰；自动类下班在解锁时可续上一段。
-        guard allowAfterAutomaticClockOut, let endSource = latest.endSource else { return false }
-        return endSource == .autoLock || endSource == .autoLockAway || endSource == .autoRollover
+        return allEndedBeforeThreshold
     }
 
     /// 是否是非工作日（周末或节假日放假，调休补班算工作日）。

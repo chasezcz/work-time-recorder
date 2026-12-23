@@ -359,8 +359,9 @@ final class AppStore: ObservableObject {
     // MARK: - 自动打卡
 
     /// 解锁或唤醒后：
-    /// 1. 若之前锁屏期间正在上班且满足“离席下班”条件，按锁屏时刻补下班（不把睡眠/通勤算成工时）；
-    /// 2. 若当天还没打过卡，或刚才那段是“自动下班/离席下班”且现在已过门槛并再次解锁，则自动开始新一段上班。
+    /// 1. 若锁屏期间仍有未下班的上班记录且满足“离席下班”条件，按锁屏时刻补下班（不把睡眠/通勤算成工时）；
+    /// 2. 仅当今天尚未正式打过卡（或只有昨晚跨零点的凌晨尾巴）时才自动上班；
+    ///    只要今天已经下过班（手动或自动），远程/在家解锁绝不自动续班，只能手动撤销下班或手动上班。
     private func handleBecameActive(unlockedAt: Date = Date(), lockedAt: Date? = nil) {
         let date = unlockedAt
         now = date
@@ -399,7 +400,6 @@ final class AppStore: ObservableObject {
             ledger: state.ledger,
             now: date,
             holidays: holidays,
-            allowAfterAutomaticClockOut: true,
             calendar: calendar
         ) {
             var latest = state.ledger

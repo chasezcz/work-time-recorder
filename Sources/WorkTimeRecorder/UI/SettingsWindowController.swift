@@ -335,7 +335,7 @@ final class SettingsViewController: NSViewController {
                 row(title: "时间门槛（早于该时刻不自动打）", control: autoClockInPicker),
                 row(title: "周末和节假日解锁也自动上班", control: autoClockInOffDaysSwitch)
             ],
-            hint: "默认只在工作日（含调休补班）自动上班，避免周末晚上开电脑被误记成加班。当天手动打过上班卡或手动下班过，不会再自动打扰；自动下班（锁屏达标/离席补下班）后再次解锁会自动开启新一段。"
+            hint: "只在今天还没正式上过班时自动上班（默认仅限工作日，调休补班算工作日）。只要今天已经打过下班卡（无论手动还是自动），之后解锁或在家远程唤醒电脑都不会自动上班；需要加班请手动点「撤销下班」或「上班打卡」。"
         )
     }
 

@@ -133,20 +133,48 @@ import Testing
         #expect(AutoClockPolicy.shouldAutoClockIn(settings: optIn, ledger: WorkTimeLedger(), now: saturday, calendar: calendar))
     }
 
-    @Test func unlockAfterAutomaticClockOutStartsNewSessionButManualClockOutDoesNot() throws {
+    @Test func unlockAfterAnyClockOutNeverAutoClocksInAgainSameDay() throws {
         let settings = Settings()
-        var ledger = WorkTimeLedger()
-        try ledger.clockIn(at: date("2026-12-15 09:00"), source: .autoUnlock, calendar: calendar)
-        try ledger.clockOut(at: date("2026-12-15 20:00"), source: .autoLock, calendar: calendar)
-
         let againAtNight = date("2026-12-15 21:00")
-        #expect(AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: againAtNight, allowAfterAutomaticClockOut: true, calendar: calendar))
-        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: againAtNight, allowAfterAutomaticClockOut: false, calendar: calendar))
 
-        var manualLedger = WorkTimeLedger()
-        try manualLedger.clockIn(at: date("2026-12-15 09:00"), source: .autoUnlock, calendar: calendar)
-        try manualLedger.clockOut(at: date("2026-12-15 19:00"), source: .manual, calendar: calendar)
-        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: manualLedger, now: againAtNight, allowAfterAutomaticClockOut: true, calendar: calendar))
+        // 自动下班后（锁屏达标或离席补下班）：晚上再解锁一律不自动上班
+        for endSource: ClockSource in [.autoLock, .autoLockAway, .autoRollover, .manual] {
+            var ledger = WorkTimeLedger()
+            try ledger.clockIn(at: date("2026-12-15 09:00"), source: .autoUnlock, calendar: calendar)
+            try ledger.clockOut(at: date("2026-12-15 19:00"), source: endSource, calendar: calendar)
+            #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: againAtNight, calendar: calendar),
+                    "\(endSource) 下班后在同一天内再解锁都不应自动上班")
+        }
+
+        // 昨晚延续到今晨 00:40 结束的尾巴：早上 09:30 解锁仍应正常自动上班（今天还没真正上过班）
+        var overnight = WorkTimeLedger()
+        try overnight.clockIn(at: date("2026-12-14 21:00"), source: .autoUnlock, calendar: calendar)
+        try overnight.clockOut(at: date("2026-12-15 00:40"), source: .manual, calendar: calendar)
+        #expect(AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: overnight, now: date("2026-12-15 09:30"), calendar: calendar))
+
+        // 但如果今天白天已经上过班并下班了，即便凌晨也有尾巴也绝不自动上班
+        try overnight.clockIn(at: date("2026-12-15 09:30"), source: .autoUnlock, calendar: calendar)
+        try overnight.clockOut(at: date("2026-12-15 18:30"), source: .autoLock, calendar: calendar)
+        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: overnight, now: date("2026-12-15 23:10"), calendar: calendar))
+    }
+
+    @Test func remoteUnlockAfterClockOutDoesNotAddWorkUntilManualAction() throws {
+        let settings = Settings()
+        // 老板今晚真实场景：白天 09:28 上班，21:24 自动下班；23:10 在家远程唤醒公司电脑
+        var ledger = WorkTimeLedger()
+        try ledger.clockIn(at: date("2026-12-23 09:28"), source: .autoUnlock, calendar: calendar)
+        try ledger.clockOut(at: date("2026-12-23 21:24"), source: .autoLock, calendar: calendar)
+
+        // 23:10 远程解锁：不应该产生新的打卡段
+        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: date("2026-12-23 23:10"), calendar: calendar))
+        // 23:48 锁屏再解锁：仍然不应该产生新打卡段
+        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: date("2026-12-23 23:48"), calendar: calendar))
+
+        // 如果老板手动点「上班打卡」或「撤销下班」继续加班 → 允许正常计时
+        try ledger.undoLastClockOut(onDayKey: "2026-12-23", now: date("2026-12-23 23:15"), calendar: calendar)
+        #expect(ledger.isWorking)
+        try ledger.clockOut(at: date("2026-12-23 23:45"), source: .manual, calendar: calendar)
+        #expect(!AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: date("2026-12-23 23:50"), calendar: calendar))
     }
 
     // MARK: - 整天编辑与校验
@@ -453,7 +481,7 @@ import Testing
             try? ledger.clockOut(at: outcome.end, source: outcome.source, calendar: calendar)
         }
         _ = ledger.closeCrossDayActiveSession(at: uDate, calendar: calendar)
-        if AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: uDate, allowAfterAutomaticClockOut: true, calendar: calendar) {
+        if AutoClockPolicy.shouldAutoClockIn(settings: settings, ledger: ledger, now: uDate, calendar: calendar) {
             try? ledger.clockIn(at: uDate, source: .autoUnlock, calendar: calendar)
         }
     }
@@ -476,15 +504,23 @@ import Testing
         let lockedOut = AutoClockPolicy.shouldAutoClockOut(settings: settings, ledger: ledger, now: date("2026-12-21 18:00"), calendar: calendar)
         #expect(!lockedOut)
 
-        // 4. 22:00 回来加班解锁：昨天 18:00 那段补下班，并开启 22:00 新一段
+        // 4. 22:00 回来解锁：18:00 那段按离席规则补下班，但「不自动」开启新一段（加班必须手动）
         simulateUnlock(ledger: &ledger, lockAt: "2026-12-21 18:00", unlockAt: "2026-12-21 22:00", settings: settings)
+        let afterUnlockSessions = ledger.day("2026-12-21").sessions
+        #expect(afterUnlockSessions.count == 1)
+        #expect(afterUnlockSessions[0].end == date("2026-12-21 18:00"))
+        #expect(afterUnlockSessions[0].endSource == .autoLockAway)
+        #expect(!ledger.isWorking, "离席补下班后再解锁不应自动开始加班计时")
+
+        // 手动点「撤销下班」继续加班 → 恢复 18:00 那段继续计时（老板也可选「上班打卡」新开一段）
+        try ledger.undoLastClockOut(onDayKey: "2026-12-21", now: date("2026-12-21 22:00"), calendar: calendar)
+        #expect(ledger.isWorking)
+        // 为保证测试跨午夜切分逻辑清晰，模拟手动新开一段 22:00
+        try ledger.clockOut(at: date("2026-12-21 22:00"), source: .manual, calendar: calendar)
+        try ledger.clockIn(at: date("2026-12-21 22:00"), source: .manual, calendar: calendar)
         let eveningSessions = ledger.day("2026-12-21").sessions
         #expect(eveningSessions.count == 2)
-        #expect(eveningSessions[0].end == date("2026-12-21 18:00"))
-        #expect(eveningSessions[0].endSource == .autoLockAway)
         #expect(eveningSessions[1].start == date("2026-12-21 22:00"))
-        #expect(eveningSessions[1].end == nil)
-        #expect(ledger.isWorking)
 
         // 5. 跨过午夜人还在干（00:05 心跳，未锁屏）：切分为昨天到 24:00、今天从 00:00 起
         let action = AutoClockPolicy.reconcileOnTick(ledger: ledger, now: date("2026-12-22 00:05"), lockStartedAt: nil, settings: settings, calendar: calendar)
